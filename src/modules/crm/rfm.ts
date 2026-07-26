@@ -64,19 +64,37 @@ export function computeSegment(
 }
 
 /**
- * Quantile scoring (1..5) of a value vector. A larger value gets a higher score
- * (for Frequency/Monetary). For Recency, the "days elapsed" value must be negated/inverted.
+ * SQL mirror of computeSegment(), used by the set-based batch recomputation so the whole
+ * table can be relabelled in one statement instead of one UPDATE per user.
+ *
+ * IT MUST STAY IN SYNC WITH computeSegment() ABOVE — same conditions, same order. The two
+ * live next to each other on purpose: recordPurchase labels a single user through the TS
+ * function while recomputeAll relabels everyone through this SQL, and if they disagree a
+ * customer's segment would flip back and forth between a purchase and the nightly job.
+ *
+ * Expects the users table aliased as `u`, and the thresholds bound as parameters in the
+ * order returned by segmentCaseParams(). The day arithmetic deliberately reproduces
+ * daysSince()'s `Math.floor(ms / 86400000)` rather than using an interval comparison, so
+ * the boundary day is classified identically in both implementations.
  */
-export function quintileScores(values: number[]): number[] {
-  const n = values.length;
-  if (n === 0) return [];
-  const indexed = values.map((v, i) => ({ v, i }));
-  indexed.sort((a, b) => a.v - b.v);
-  const scores = new Array<number>(n);
-  indexed.forEach((item, rank) => {
-    // rank 0..n-1 → score 1..5
-    const score = Math.min(5, Math.floor((rank / n) * 5) + 1);
-    scores[item.i] = score;
-  });
-  return scores;
+export const SEGMENT_CASE_SQL = `
+      CASE
+        WHEN u.last_purchase_at IS NULL THEN 'prospect'
+        WHEN FLOOR(EXTRACT(EPOCH FROM (NOW() - u.last_purchase_at)) / 86400) > $1::int THEN 'lost'
+        WHEN FLOOR(EXTRACT(EPOCH FROM (NOW() - u.last_purchase_at)) / 86400) > $2::int THEN 'at_risk'
+        WHEN u.total_spent >= $3::numeric AND u.order_count >= 2 THEN 'champion'
+        WHEN u.order_count >= $4::int THEN 'loyal'
+        WHEN u.order_count <= 1 THEN 'new'
+        ELSE 'active'
+      END`;
+
+/** Parameter values for SEGMENT_CASE_SQL, in placeholder order ($1..$4). */
+export function segmentCaseParams(t: SegmentThresholds): [number, number, number, number] {
+  return [t.lostDays, t.atRiskDays, t.championMinSpent, t.loyalMinOrders];
 }
+
+/**
+ * R/F/M quantile scoring is done in SQL by recomputeAll() with `ntile(5)`, not here:
+ * scoring is inherently a whole-population operation, so loading every buyer into Node
+ * just to sort them was the expensive part of the old batch job.
+ */

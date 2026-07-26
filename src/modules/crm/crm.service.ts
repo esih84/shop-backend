@@ -1,16 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import { DataSource, Repository, SelectQueryBuilder } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import { Pet } from '../pets/entities/pet.entity';
 import { paginated } from '../../common/dto/paginated-result';
 import { CustomerFilterDto } from './dto/customer-filter.dto';
+import { RfmSettingsService } from './rfm-settings.service';
 import {
   computeSegment,
-  quintileScores,
-  daysSince,
-  DEFAULT_THRESHOLDS,
   SEGMENTS,
+  SEGMENT_CASE_SQL,
+  segmentCaseParams,
 } from './rfm';
 
 export interface RecipientUser {
@@ -28,6 +28,8 @@ export class CrmService {
     private readonly userRepo: Repository<User>,
     @InjectRepository(Pet)
     private readonly petRepo: Repository<Pet>,
+    private readonly dataSource: DataSource,
+    private readonly settingsService: RfmSettingsService,
   ) {}
 
   /**
@@ -54,6 +56,7 @@ export class CrmService {
         lastPurchaseAt: user.lastPurchaseAt,
       },
       when,
+      await this.settingsService.getThresholds(),
     );
     await this.userRepo.save(user);
   }
@@ -150,54 +153,68 @@ export class CrmService {
   }
 
   /**
-   * Batch recomputation of RFM quantile scores and segment label for all users.
-   * Since Recency changes over time, this method is invoked manually (or via a daily cron)
-   * job.
+   * Batch recomputation of the RFM quantile scores and the segment label for every user.
+   * Recency ages on its own, so a customer's segment goes stale between purchases; the
+   * nightly job (CrmRecomputeService) and the panel's "recompute" button both land here.
+   *
+   * Done entirely in SQL — two statements, no row ever loaded into Node. The quantiles come
+   * from `ntile(5)` over the whole buyer population and the label from SEGMENT_CASE_SQL,
+   * the SQL twin of computeSegment().
+   *
+   * The `IS DISTINCT FROM` guard is what keeps the job cheap on a database that has already
+   * been segmented: on a typical night only the handful of customers who actually crossed a
+   * threshold get written, so Postgres produces almost no dead tuples, WAL, or index churn
+   * even though every buyer is scored. `updated` therefore counts rows that *changed*, not
+   * rows that were examined.
    */
   async recomputeAll(): Promise<{ updated: number }> {
-    const now = new Date();
-    const buyers = await this.userRepo
-      .createQueryBuilder('u')
-      .where('u.orderCount > 0')
-      .getMany();
+    const thresholds = await this.settingsService.getThresholds();
 
-    if (buyers.length) {
-      const recencyDays = buyers.map((u) => daysSince(u.lastPurchaseAt, now) ?? 99999);
-      // Recency: fewer days is better → negative value for the quantile score
-      const rScores = quintileScores(recencyDays.map((d) => -d));
-      const fScores = quintileScores(buyers.map((u) => u.orderCount ?? 0));
-      const mScores = quintileScores(buyers.map((u) => Number(u.totalSpent ?? 0)));
+    const buyerRows = (await this.dataSource.query(
+      `
+      WITH scored AS (
+        SELECT
+          u.id,
+          ntile(5) OVER (ORDER BY u.last_purchase_at ASC NULLS FIRST, u.id) AS r,
+          ntile(5) OVER (ORDER BY u.order_count ASC, u.id)                  AS f,
+          ntile(5) OVER (ORDER BY u.total_spent ASC, u.id)                  AS m,
+          ${SEGMENT_CASE_SQL} AS segment
+        FROM users u
+        WHERE u.order_count > 0
+      ), updated AS (
+        UPDATE users u
+        SET rfm_r = s.r::smallint,
+            rfm_f = s.f::smallint,
+            rfm_m = s.m::smallint,
+            rfm_segment = s.segment
+        FROM scored s
+        WHERE u.id = s.id
+          AND (u.rfm_r       IS DISTINCT FROM s.r::smallint
+            OR u.rfm_f       IS DISTINCT FROM s.f::smallint
+            OR u.rfm_m       IS DISTINCT FROM s.m::smallint
+            OR u.rfm_segment IS DISTINCT FROM s.segment)
+        RETURNING 1
+      )
+      SELECT COUNT(*)::int AS updated FROM updated
+      `,
+      segmentCaseParams(thresholds),
+    )) as Array<{ updated: number }>;
 
-      buyers.forEach((u, i) => {
-        u.rfmR = rScores[i];
-        u.rfmF = fScores[i];
-        u.rfmM = mScores[i];
-        u.rfmSegment = computeSegment(
-          {
-            orderCount: u.orderCount ?? 0,
-            totalSpent: Number(u.totalSpent ?? 0),
-            lastPurchaseAt: u.lastPurchaseAt,
-          },
-          now,
-          DEFAULT_THRESHOLDS,
-        );
-      });
-      await this.userRepo.save(buyers);
-    }
+    // Registered users who never bought → prospect, with no quantile scores to speak of.
+    const prospectRows = (await this.dataSource.query(`
+      WITH updated AS (
+        UPDATE users
+        SET rfm_segment = 'prospect', rfm_r = NULL, rfm_f = NULL, rfm_m = NULL
+        WHERE (order_count = 0 OR order_count IS NULL)
+          AND (rfm_segment IS DISTINCT FROM 'prospect'
+            OR rfm_r IS NOT NULL OR rfm_f IS NOT NULL OR rfm_m IS NOT NULL)
+        RETURNING 1
+      )
+      SELECT COUNT(*)::int AS updated FROM updated
+    `)) as Array<{ updated: number }>;
 
-    // Users with no purchases → prospect
-    await this.userRepo
-      .createQueryBuilder()
-      .update(User)
-      .set({
-        rfmSegment: 'prospect',
-        rfmR: () => 'NULL',
-        rfmF: () => 'NULL',
-        rfmM: () => 'NULL',
-      })
-      .where('orderCount = 0 OR orderCount IS NULL')
-      .execute();
-
-    return { updated: buyers.length };
+    return {
+      updated: Number(buyerRows[0]?.updated ?? 0) + Number(prospectRows[0]?.updated ?? 0),
+    };
   }
 }
