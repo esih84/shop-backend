@@ -1,18 +1,18 @@
 import { Coupon, CouponScope, CouponType } from "./entities/coupon.entity";
 
-/** یک قلم سبد برای محاسبه‌ی تخفیف (مستقل از انتیتی‌ها تا در هر دو نقطه‌ی محاسبه استفاده شود). */
+/** A cart line item for discount calculation (independent of entities so it can be used at both calc points). */
 export interface CouponLine {
   productId: string;
   categoryId?: string | null;
   unitPrice: number;
   quantity: number;
-  /** آیا خودِ محصول تخفیف فعال دارد؟ چنین اقلامی از شمول کوپن خارج‌اند. */
+  /** Does the product itself have an active discount? Such items are excluded from coupon coverage. */
   hasProductDiscount?: boolean;
 }
 
-/** آیا این قلم مشمول دامنه‌ی (scope) کوپن است؟ */
+/** Is this line item within the coupon's scope? */
 function isLineEligible(coupon: Coupon, line: CouponLine): boolean {
-  // اقلامی که خودشان تخفیف محصول دارند مشمول کوپن نمی‌شوند («تخفیف روی تخفیف» ممنوع).
+  // Items that already have a product discount are not eligible for the coupon (no "discount on discount").
   if (line.hasProductDiscount) return false;
   switch (coupon.scope) {
     case CouponScope.PRODUCT:
@@ -28,7 +28,7 @@ function isLineEligible(coupon: Coupon, line: CouponLine): boolean {
   }
 }
 
-/** جمع مبلغ اقلامی که مشمول دامنه‌ی کوپن‌اند. */
+/** Sum of the amount of items within the coupon's scope. */
 export function eligibleSubtotal(coupon: Coupon, lines: CouponLine[]): number {
   return lines
     .filter((line) => isLineEligible(coupon, line))
@@ -36,9 +36,9 @@ export function eligibleSubtotal(coupon: Coupon, lines: CouponLine[]): number {
 }
 
 /**
- * مبلغ تخفیف بر اساس CouponType، فقط روی جمع اقلام واجد شرایط (eligibleSubtotal).
- * percentage: درصدی با سقف اختیاری maxDiscount؛ fixed: مبلغ ثابت کپ‌شده تا جمع واجد شرایط؛
- * free_shipping: صفر (روی هزینه‌ی ارسال اثر دارد نه روی اقلام).
+ * Discount amount based on CouponType, applied only to the eligible items subtotal (eligibleSubtotal).
+ * percentage: a percentage with an optional maxDiscount cap; fixed: a fixed amount capped at the eligible subtotal;
+ * free_shipping: zero (affects the shipping cost, not the items).
  */
 export function calcCouponDiscount(
   coupon: Coupon,

@@ -8,6 +8,7 @@ import {
   IsDate,
   IsArray,
   IsUUID,
+  ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
@@ -41,7 +42,27 @@ export class CreateCouponDto {
   categoryIds?: string[];
 }
 
-/** ورودی اعمال کوپن — فقط کد؛ مبلغ از سبد واقعی سرور خوانده می‌شود. */
+/** Coupon apply input — code only; the amount is read from the real server-side cart. */
 export class ApplyCouponDto {
   @ApiProperty() @IsString() code: string;
+}
+
+/** A guest cart line sent for pre-login coupon validation (prices are provisional / display-only). */
+export class CouponLineDto {
+  @ApiProperty() @IsUUID() productId: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() categoryId?: string;
+  @ApiProperty() @IsNumber() unitPrice: number;
+  @ApiProperty() @IsInt() quantity: number;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() hasProductDiscount?: boolean;
+}
+
+/** Public coupon validation input — code plus optional guest cart lines to compute a provisional discount. */
+export class ValidateCouponDto {
+  @ApiProperty() @IsString() code: string;
+  @ApiPropertyOptional({ type: [CouponLineDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CouponLineDto)
+  lines?: CouponLineDto[];
 }

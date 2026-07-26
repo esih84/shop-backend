@@ -21,7 +21,7 @@ export enum CouponType {
   FREE_SHIPPING = 'free_shipping',
 }
 
-/** دامنه‌ی اعمال کوپن: کل سبد، محصولات مشخص، یا دسته‌بندی‌های مشخص (مستقل از CouponType). */
+/** Coupon scope: the whole cart, specific products, or specific categories (independent of CouponType). */
 export enum CouponScope {
   CART = 'cart',
   PRODUCT = 'product',

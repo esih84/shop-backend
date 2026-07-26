@@ -1,8 +1,13 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CouponsService } from './coupons.service';
-import { CreateCouponDto, ApplyCouponDto } from './dto/coupon.dto';
+import {
+  CreateCouponDto,
+  ApplyCouponDto,
+  ValidateCouponDto,
+} from './dto/coupon.dto';
 import { Roles, Role } from '../../common/decorators/roles.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 
@@ -11,6 +16,12 @@ import { User } from '../users/entities/user.entity';
 @Controller('coupons')
 export class CouponsController {
   constructor(private readonly couponsService: CouponsService) {}
+
+  @Public()
+  @Post('validate')
+  validate(@Body() dto: ValidateCouponDto) {
+    return this.couponsService.validatePublic(dto.code, dto.lines);
+  }
 
   @Post('apply')
   apply(@CurrentUser() user: User, @Body() dto: ApplyCouponDto) {
