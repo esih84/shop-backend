@@ -18,4 +18,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/dist ./dist
 EXPOSE 4000
-CMD ["node", "dist/main"]
+# Migrations run before the API starts, so a freshly pulled image brings the schema
+# up to date without the source tree being on the server. Set MIGRATE_ON_BOOT=false
+# to skip it and apply them by hand (`docker compose exec backend node dist/database/migrate.js`).
+CMD ["sh", "-c", "if [ \"$MIGRATE_ON_BOOT\" != \"false\" ]; then node dist/database/migrate.js || exit 1; fi; exec node dist/main"]

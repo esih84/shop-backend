@@ -3,10 +3,10 @@ import { registerAs } from "@nestjs/config";
 export default registerAs("app", () => ({
   nodeEnv: process.env.NODE_ENV || "development",
   port: parseInt(process.env.PORT || "3000", 10),
-  url: process.env.APP_URL || "http://localhost:3000",
-  // آدرس فروشگاه (فرانت) برای بازگشت کاربر پس از پرداخت
-  frontendUrl: process.env.FRONTEND_URL || "http://localhost:3001",
-  // فهرست origin‌های مجاز CORS در production (با کاما جدا؛ فروشگاه + داشبورد)
+  url: process.env.APP_URL,
+  // Storefront (frontend) URL for returning the user after payment
+  frontendUrl: process.env.FRONTEND_URL,
+  // List of allowed CORS origins in production (comma-separated; storefront + dashboard)
   corsOrigins: process.env.CORS_ORIGINS || "",
 
   // OTP
@@ -35,7 +35,7 @@ export default registerAs("app", () => ({
   smsProvider: process.env.SMS_PROVIDER || "kavenegar",
   smsApiKey: process.env.SMS_API_KEY || "",
   smsSender: process.env.SMS_SENDER || "",
-  // نام قالب (template) تأییدشده در پنل کاوه‌نگار برای ارسال کد یک‌بارمصرف
+  // Approved template name in the Kavenegar panel for sending the one-time code
   smsTemplate: process.env.SMS_TEMPLATE || "",
 
   // Email

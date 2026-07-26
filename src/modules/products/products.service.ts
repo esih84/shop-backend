@@ -2,7 +2,6 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  OnModuleInit,
   Logger,
 } from "@nestjs/common";
 import { Workbook } from "exceljs";
@@ -32,7 +31,7 @@ export interface ImportProductsResult {
   errors: { row: number; reason: string }[];
 }
 
-/** آستانه‌ی «رو به اتمام» موجودی (هم‌راستا با low-stock در overview داشبورد). */
+/** "Low stock" threshold (aligned with low-stock in the dashboard overview). */
 const LOW_STOCK_THRESHOLD = 10;
 
 interface ExcelColumnMap {
@@ -44,7 +43,7 @@ interface ExcelColumnMap {
 }
 
 @Injectable()
-export class ProductsService implements OnModuleInit {
+export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
 
   constructor(
@@ -64,29 +63,9 @@ export class ProductsService implements OnModuleInit {
   ) {}
 
   /**
-   * Backfill یک‌باره: محصولاتی که فقط دسته‌ی اصلی (categoryId) دارند را به جدول
-   * رابطه‌ی چند‌مقداری product_categories منتقل می‌کند تا فیلترهای مبتنی بر M2M
-   * برای داده‌های قدیمی هم کار کند. تکراری‌ها نادیده گرفته می‌شوند.
-   */
-  async onModuleInit(): Promise<void> {
-    try {
-      await this.productRepository.query(
-        `INSERT INTO product_categories (product_id, category_id)
-         SELECT id, category_id FROM products WHERE category_id IS NOT NULL
-         ON CONFLICT DO NOTHING`,
-      );
-    } catch (err) {
-      // جدول ممکن است هنوز ساخته نشده باشد (اولین اجرا با synchronize) — بی‌خطر
-      this.logger.warn(
-        `product_categories backfill skipped: ${(err as Error).message}`,
-      );
-    }
-  }
-
-  /**
-   * تخفیف فعال محصول را در تاریخ جاری پیدا می‌کند (isActive و در بازه‌ی تاریخ).
-   * اگر چند تخفیف فعال باشد، تخفیفی که بیشترین کاهش قیمت را می‌دهد انتخاب می‌شود.
-   * سپس `discountedPrice` و `activeDiscount` را روی محصول ست می‌کند تا در پاسخ بیاید.
+   * Finds the product's active discount for the current date (isActive and within the date range).
+   * If multiple discounts are active, the one giving the largest price reduction is chosen.
+   * Then sets `discountedPrice` and `activeDiscount` on the product so they appear in the response.
    */
   private applyDiscount(product: Product): Product {
     const { price, activeDiscount } = computeEffectivePrice(
@@ -100,9 +79,9 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * آپلود فایل‌های تصویر داخل ماژول product و ساخت رکوردهای ProductImage.
-   * @param startOrder ترتیب شروع (برای ادامه‌ی تصاویر موجود هنگام ویرایش)
-   * @param markFirstPrimary اولین تصویر به‌عنوان تصویر اصلی علامت بخورد
+   * Uploads image files inside the product module and creates ProductImage records.
+   * @param startOrder start order (to continue after existing images when editing)
+   * @param markFirstPrimary mark the first image as the primary image
    */
   private async buildProductImages(
     files: Express.Multer.File[],
@@ -122,10 +101,10 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * جایگزینی کامل مشخصات (attributes) محصول با مجموعه‌ی ارسالی.
-   * اگر attributes ارسال نشده باشد (undefined) دست نمی‌خورد؛ اگر آرایه‌ی
-   * خالی باشد همه پاک می‌شوند. مدیریت صریح به‌جای اتکا به cascade تا در هر دو
-   * مسیر JSON و multipart مطمئن ذخیره شوند.
+   * Fully replaces the product's attributes with the submitted set.
+   * If attributes is not sent (undefined) it is left untouched; if an empty
+   * array is sent, all are cleared. Handled explicitly rather than relying on cascade so that in both
+   * the JSON and multipart paths they are stored reliably.
    */
   private async syncAttributes(
     productId: string,
@@ -146,10 +125,10 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * جایگزینی کامل دسته‌های محصول (رابطه‌ی چند‌مقداری) با مجموعه‌ی ارسالی.
-   * اگر categoryIds ارسال نشده باشد (undefined) دست نمی‌خورد؛ آرایه‌ی خالی همه را
-   * پاک می‌کند. مقدار برگشتی، دسته‌ی اصلی پیشنهادی (اولین دسته) است تا در صورت
-   * خالی‌بودن categoryId روی محصول ست شود.
+   * Fully replaces the product's categories (multi-valued relation) with the submitted set.
+   * If categoryIds is not sent (undefined) it is left untouched; an empty array clears
+   * all of them. The return value is the suggested primary category (the first one) so that if
+   * categoryId on the product is empty it can be set.
    */
   private async syncCategories(
     productId: string,
@@ -178,7 +157,7 @@ export class ProductsService implements OnModuleInit {
     const { images: _ignored, attributes, categoryIds, ...rest } = dto;
     const product = this.productRepository.create({
       ...rest,
-      // دسته‌ی اصلی: اگر داده نشده اولین عضو categoryIds
+      // Primary category: if not provided, the first member of categoryIds
       categoryId: rest.categoryId ?? categoryIds?.[0],
       slug: dto.slug || slugify(dto.name, { lower: true }),
     });
@@ -198,9 +177,9 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * ورود گروهی محصولات از فایل اکسل. ستون‌ها منعطف تشخیص داده می‌شوند (نام الزامی،
-   * قیمت/کد/موجودی/دسته اختیاری). محصولات ساخته‌شده فعال‌اند و اگر محصولی با همان
-   * نام از قبل موجود باشد، ساخته نمی‌شود (بدون تکرار). خروجی خلاصه‌ی نتیجه است.
+   * Bulk product import from an Excel file. Columns are detected flexibly (name required,
+   * price/sku/stock/category optional). Created products are active, and if a product with the same
+   * name already exists, it is not created (no duplicates). The output is a summary of the result.
    */
   async importFromExcel(buffer: Buffer): Promise<ImportProductsResult> {
     const workbook = new Workbook();
@@ -214,7 +193,7 @@ export class ProductsService implements OnModuleInit {
         "ستون نام کالا در اکسل پیدا نشد (مثلاً «اسم کالا» یا «نام»)",
       );
 
-    // بارگذاری نام/اسلاگ‌های موجود برای جلوگیری از تکرار
+    // Load existing names/slugs to avoid duplicates
     const existing = await this.productRepository.find({
       select: { slug: true, name: true },
     });
@@ -223,7 +202,7 @@ export class ProductsService implements OnModuleInit {
       existing.map((p) => p.name.trim().toLowerCase()),
     );
 
-    // بارگذاری دسته‌ها بر اساس نام (فقط اگر ستون دسته وجود داشته باشد)
+    // Load categories by name (only if a category column exists)
     const categoriesByName = new Map<string, Category>();
     if (colMap.category !== undefined) {
       const cats = await this.categoryRepository.find();
@@ -243,7 +222,7 @@ export class ProductsService implements OnModuleInit {
     for (let r = 2; r <= lastRow; r++) {
       const row = ws.getRow(r);
       const name = this.cellString(row.getCell(colMap.name));
-      if (!name) continue; // ردیف خالی نادیده گرفته می‌شود
+      if (!name) continue; // Empty row is skipped
       result.total++;
       const trimmed = name.trim();
 
@@ -253,7 +232,7 @@ export class ProductsService implements OnModuleInit {
       }
 
       try {
-        // اسلاگ یکتا: slugify؛ اگر خالی (نام غیرلاتین) یا تکراری بود، پسوند بگیر
+        // Unique slug: slugify; if empty (non-Latin name) or duplicate, append a suffix
         let base = slugify(trimmed, { lower: true }) || `product-${r}`;
         let slug = base;
         let i = 1;
@@ -306,7 +285,7 @@ export class ProductsService implements OnModuleInit {
     return result;
   }
 
-  /** تشخیص شماره‌ی ستون‌ها از ردیف هدر اکسل (۱-based؛ منعطف نسبت به نام‌ها). */
+  /** Detect column numbers from the Excel header row (1-based; flexible about names). */
   private mapExcelColumns(headerRow: {
     eachCell: (cb: (cell: { value: unknown }, col: number) => void) => void;
   }): ExcelColumnMap {
@@ -335,7 +314,7 @@ export class ProductsService implements OnModuleInit {
     const v = cell?.value;
     if (v === null || v === undefined) return "";
     if (typeof v === "object" && v !== null) {
-      // رشته‌ی غنی/فرمول اکسل
+      // Excel rich text / formula string
       const rich = v as { text?: string; result?: unknown };
       if (typeof rich.text === "string") return rich.text;
       if (rich.result !== undefined) return String(rich.result);
@@ -347,7 +326,7 @@ export class ProductsService implements OnModuleInit {
   private cellNumber(cell: { value: unknown } | undefined): number | undefined {
     const raw = this.cellString(cell);
     if (!raw) return undefined;
-    // ارقام فارسی/عربی → انگلیسی و حذف جداکننده‌ها
+    // Persian/Arabic digits → English and strip separators
     const en = raw
       .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
       .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
@@ -367,14 +346,14 @@ export class ProductsService implements OnModuleInit {
       .leftJoinAndSelect("p.images", "img", "img.isPrimary = true")
       .leftJoinAndSelect("p.discounts", "disc");
 
-    // مسیر عمومی فقط محصولات فعال؛ مسیر ادمین همه را برمی‌گرداند
+    // The public path returns only active products; the admin path returns all
     if (!includeInactive) qb.andWhere("p.isActive = true");
-    // فیلتر صریح فعال/غیرفعال (برای پنل ادمین)
+    // Explicit active/inactive filter (for the admin panel)
     if (filter.isActive !== undefined)
       qb.andWhere("p.isActive = :isActive", { isActive: filter.isActive });
 
-    // فیلتر دسته بر اساس رابطه‌ی چند‌مقداری product_categories (نه فقط دسته‌ی اصلی)
-    // با EXISTS تا getManyAndCount ردیف تکراری نسازد. آرایه‌ها اولویت دارند.
+    // Category filter based on the multi-valued product_categories relation (not just the primary category)
+    // Using EXISTS so getManyAndCount does not produce duplicate rows. Arrays take precedence.
     if (filter.categoryIds?.length)
       qb.andWhere(
         "EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id IN (:...categoryIds))",
@@ -412,7 +391,7 @@ export class ProductsService implements OnModuleInit {
     if (filter.maxPrice !== undefined)
       qb.andWhere("p.basePrice <= :maxPrice", { maxPrice: filter.maxPrice });
 
-    // وضعیت موجودی (موجود/ناموجود/رو به اتمام). `inStock` قدیمی هم پشتیبانی می‌شود.
+    // Stock status (in stock / out of stock / low). The legacy `inStock` is also supported.
     if (filter.stockStatus === "in_stock") qb.andWhere("p.stock > 0");
     else if (filter.stockStatus === "out_of_stock")
       qb.andWhere("p.stock <= 0");
@@ -422,7 +401,7 @@ export class ProductsService implements OnModuleInit {
       });
     else if (filter.inStock) qb.andWhere("p.stock > 0");
 
-    // تخفیف‌دار بودن (تخفیف فعال در بازه‌ی تاریخ) — مثل findDiscounted.
+    // Has a discount (active discount within the date range) — like findDiscounted.
     if (filter.hasDiscount === true)
       qb.andWhere(
         `EXISTS (SELECT 1 FROM discounts d WHERE d.product_id = p.id AND d.is_active = true AND d.start_date <= NOW() AND d.end_date >= NOW())`,
@@ -439,8 +418,8 @@ export class ProductsService implements OnModuleInit {
       );
     }
 
-    // مرتب‌سازی: اگر ستون معتبری داده شد از آن استفاده کن (با displayOrder به‌عنوان
-    // tiebreak)، وگرنه پیش‌فرض = displayOrder DESC سپس createdAt DESC (تا پین‌کردن کار کند).
+    // Sorting: if a valid column is provided use it (with displayOrder as the
+    // tiebreak), otherwise default = displayOrder DESC then createdAt DESC (so pinning works).
     const dir = filter.sortOrder === "ASC" ? "ASC" : "DESC";
     if (["createdAt", "basePrice", "name", "displayOrder"].includes(filter.sortBy ?? "")) {
       qb.orderBy(`p.${filter.sortBy}`, dir);
@@ -457,9 +436,9 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * فقط محصولاتی که همین‌الان تخفیف فعال دارند (بخش «پیشنهادهای ویژه»).
-   * منطق فعال‌بودن تخفیف (isActive و بازه‌ی تاریخ) کاملاً سمت بک‌اند است؛
-   * فرانت فقط `discountedPrice`/`activeDiscount` را می‌خواند.
+   * Only products that currently have an active discount (the "special offers" section).
+   * The discount-active logic (isActive and date range) is entirely on the backend;
+   * the frontend only reads `discountedPrice`/`activeDiscount`.
    */
   async findDiscounted(filter: FilterProductsDto) {
     const page = filter.page ?? 1;
@@ -472,7 +451,7 @@ export class ProductsService implements OnModuleInit {
       .leftJoinAndSelect("p.images", "img", "img.isPrimary = true")
       .leftJoinAndSelect("p.discounts", "disc")
       .where("p.isActive = true")
-      // فقط محصولاتی که حداقل یک تخفیف فعالِ در بازه‌ی تاریخ دارند
+      // Only products that have at least one active discount within the date range
       .andWhere(
         `EXISTS (
            SELECT 1 FROM discounts d
@@ -506,8 +485,8 @@ export class ProductsService implements OnModuleInit {
       discounts: true,
     };
 
-    // ابتدا با slug؛ اگر مقدار یک UUID بود (مثلاً لینک‌هایی که id می‌فرستند)
-    // به جستجو با id برمی‌گردیم تا صفحه‌ی محصول از هر دو حالت کار کند.
+    // First by slug; if the value is a UUID (e.g. links that send an id)
+    // we fall back to searching by id so the product page works with either.
     let product = await this.productRepository.findOne({
       where: { slug: identifier, isActive: true },
       relations,
@@ -520,7 +499,7 @@ export class ProductsService implements OnModuleInit {
       });
     }
 
-    if (!product) throw new NotFoundException("Product not found");
+    if (!product) throw new NotFoundException("محصول یافت نشد");
 
     this.sortImages(product);
     this.applyDiscount(product);
@@ -528,7 +507,7 @@ export class ProductsService implements OnModuleInit {
     return product;
   }
 
-  /** تصاویر محصول را بر اساس فیلد order مرتب می‌کند (برای اسلایدر و پنل ادمین). */
+  /** Sorts product images by the order field (for the slider and admin panel). */
   private sortImages(product: Product): Product {
     if (product.images?.length) {
       product.images.sort((a, b) => a.order - b.order);
@@ -554,15 +533,15 @@ export class ProductsService implements OnModuleInit {
         discounts: true,
       },
     });
-    if (!product) throw new NotFoundException("Product not found");
+    if (!product) throw new NotFoundException("محصول یافت نشد");
     this.sortImages(product);
     return this.applyDiscount(product);
   }
 
   /**
-   * دریافت محصول با شناسه برای پنل ادمین — برخلاف findBySlug فیلتر
-   * isActive ندارد و کش نمی‌کند، تا محصولات غیرفعال هم برای ویرایش
-   * در دسترس باشند. همه‌ی روابط (مشخصات/تصاویر) را برمی‌گرداند.
+   * Fetch a product by id for the admin panel — unlike findBySlug it has no
+   * isActive filter and does not cache, so inactive products are also available
+   * for editing. Returns all relations (attributes/images).
    */
   async findByIdAdmin(id: string): Promise<Product> {
     return this.findById(id);
@@ -575,9 +554,9 @@ export class ProductsService implements OnModuleInit {
   ): Promise<Product> {
     id = id.trim();
     const existing = await this.findById(id);
-    // فقط ستون‌های اسکالر به update داده می‌شوند؛ روابط جداگانه مدیریت می‌شوند.
-    // فیلدهای ارسال‌نشده (undefined/null) یا رشته‌ی خالی نادیده گرفته می‌شوند تا
-    // مقدار قبلی محصول حفظ شود (به‌جای بازنویسی با مقدار خالی).
+    // Only scalar columns are passed to update; relations are managed separately.
+    // Fields not sent (undefined/null) or empty strings are ignored so
+    // the product's previous value is kept (instead of overwriting with an empty value).
     const { attributes, categoryIds, images: _img, ...scalar } = dto;
     const patch = Object.fromEntries(
       Object.entries(scalar).filter(
@@ -590,7 +569,7 @@ export class ProductsService implements OnModuleInit {
 
     await this.syncAttributes(id, attributes);
     const primaryCategory = await this.syncCategories(id, categoryIds);
-    // اگر categoryId صریح فرستاده نشده ولی دسته‌ها تغییر کرده‌اند، دسته‌ی اصلی را هم‌راستا کن
+    // If categoryId is not sent explicitly but the categories changed, align the primary category
     if (categoryIds !== undefined && patch.categoryId === undefined) {
       await this.productRepository.update(id, {
         categoryId: primaryCategory ?? undefined,
@@ -602,14 +581,14 @@ export class ProductsService implements OnModuleInit {
       const newImages = await this.buildProductImages(
         files,
         existing.images?.length ?? 0,
-        !hasImages, // اگر تصویری ندارد، اولین تصویر جدید اصلی می‌شود
+        !hasImages, // If it has no image, the first new image becomes primary
       );
       newImages.forEach((img) => (img.productId = id));
       await this.imageRepository.save(newImages);
     }
 
     const updated = await this.findById(id);
-    // کش با slug قدیمی و جدید (و id) باید پاک شود چون findBySlug با هر دو کش می‌کند
+    // The cache for the old and new slug (and id) must be cleared because findBySlug caches with both
     await this.invalidateCache(existing, updated);
     return updated;
   }
@@ -620,7 +599,7 @@ export class ProductsService implements OnModuleInit {
     await this.invalidateCache(product);
   }
 
-  /** افزودن تخفیف به محصول. محصول به‌روزشده (با قیمت مؤثر) برگردانده می‌شود. */
+  /** Add a discount to the product. The updated product (with effective price) is returned. */
   async addDiscount(
     productId: string,
     dto: CreateDiscountDto,
@@ -641,7 +620,7 @@ export class ProductsService implements OnModuleInit {
     return updated;
   }
 
-  /** حذف یک تخفیف از محصول. */
+  /** Remove a discount from the product. */
   async removeDiscount(
     productId: string,
     discountId: string,
@@ -650,23 +629,23 @@ export class ProductsService implements OnModuleInit {
     const discount = await this.discountRepository.findOne({
       where: { id: discountId, productId },
     });
-    if (!discount) throw new NotFoundException("Discount not found");
+    if (!discount) throw new NotFoundException("تخفیف یافت نشد");
     await this.discountRepository.remove(discount);
     const updated = await this.findById(productId);
     await this.invalidateCache(updated);
     return updated;
   }
 
-  /** حذف یک تصویر محصول. اگر تصویر اصلی حذف شود، اولین تصویر باقی‌مانده اصلی می‌شود. */
+  /** Delete a product image. If the primary image is deleted, the first remaining image becomes primary. */
   async deleteImage(productId: string, imageId: string): Promise<Product> {
     productId = productId.trim();
     const product = await this.findById(productId);
     const image = product.images?.find((img) => img.id === imageId);
-    if (!image) throw new NotFoundException("Product image not found");
+    if (!image) throw new NotFoundException("تصویر محصول یافت نشد");
 
     await this.imageRepository.delete({ id: imageId, productId });
 
-    // اگر تصویر حذف‌شده اصلی بود، اولین تصویر باقی‌مانده (کمترین order) اصلی شود.
+    // If the deleted image was primary, the first remaining image (lowest order) becomes primary.
     if (image.isPrimary) {
       const remaining = await this.imageRepository.find({
         where: { productId },
@@ -684,15 +663,15 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * تغییر ترتیب تصاویر محصول. آرایه‌ی imageIds ترتیب جدید است؛ order هر تصویر
-   * برابر اندیس آن می‌شود و اولین تصویر به‌عنوان تصویر اصلی علامت می‌خورد.
+   * Reorder product images. The imageIds array is the new order; each image's order
+   * becomes its index and the first image is marked as primary.
    */
   async reorderImages(productId: string, imageIds: string[]): Promise<Product> {
     productId = productId.trim();
     const product = await this.findById(productId);
     const existingIds = new Set(product.images?.map((img) => img.id));
 
-    // فقط شناسه‌هایی که واقعاً متعلق به این محصول هستند اعمال می‌شوند.
+    // Only ids that actually belong to this product are applied.
     const ordered = imageIds.filter((id) => existingIds.has(id));
 
     await Promise.all(
@@ -710,9 +689,9 @@ export class ProductsService implements OnModuleInit {
   }
 
   /**
-   * پاک‌سازی کش لیست و کش صفحه‌ی محصول. برای هر محصول کلید slug و id
-   * (هر دو حالتی که findBySlug با آن کش می‌کند) و در صورت تغییر slug، مقدار
-   * قبلی نیز حذف می‌شود.
+   * Clears the list cache and the product-page cache. For each product, the slug and id keys
+   * (both variants findBySlug caches with) and, if the slug changed, the previous
+   * value are also removed.
    */
   private async invalidateCache(
     ...products: { id: string; slug: string }[]
