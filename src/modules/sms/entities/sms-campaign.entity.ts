@@ -14,7 +14,7 @@ export enum SmsCampaignStatus {
   FAILED = 'failed',
 }
 
-/** کمپین پیامک تبلیغاتی با هدف‌گیری RFM و شخصی‌سازی نام/پت. */
+/** Promotional SMS campaign with RFM targeting and name/pet personalization. */
 @Entity('sms_campaigns')
 export class SmsCampaign {
   @PrimaryGeneratedColumn('uuid')
@@ -23,11 +23,11 @@ export class SmsCampaign {
   @Column()
   name: string;
 
-  /** متن با placeholder ({name} {pet}). */
+  /** Body with placeholders ({name} {pet}). */
   @Column({ type: 'text' })
   body: string;
 
-  /** فیلتر گیرنده‌ها (CustomerFilterDto سریالایز‌شده). */
+  /** Recipient filter (serialized CustomerFilterDto). */
   @Column({ type: 'jsonb', nullable: true })
   filters?: Record<string, unknown>;
 

@@ -48,7 +48,7 @@ export class SmsCampaignsService {
     );
   }
 
-  /** پیش‌نمایش گیرنده‌ها: تعداد + چند نمونه (بدون ارسال). */
+  /** Preview recipients: count + a few samples (without sending). */
   async preview(dto: PreviewCampaignDto) {
     const recipients = await this.crmService.resolveRecipients(
       (dto.filters ?? {}) as CustomerFilterDto,
@@ -63,7 +63,7 @@ export class SmsCampaignsService {
     };
   }
 
-  /** ارسال کمپین به همه‌ی گیرنده‌های واجد شرایط با متن شخصی‌سازی‌شده. */
+  /** Send the campaign to all eligible recipients with personalized text. */
   async send(id: string): Promise<SmsCampaign> {
     const campaign = await this.findOne(id);
     const recipients = await this.crmService.resolveRecipients(

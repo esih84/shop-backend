@@ -43,17 +43,17 @@ export class User {
   @Column({ name: 'referred_by', nullable: true })
   referredBy?: string;
 
-  // ---- فیلدهای CRM/RFM (بر اساس سفارش‌های پرداخت‌شده به‌روز می‌شوند) ----
+  // ---- CRM/RFM fields (updated based on paid orders) ----
 
-  /** زمان آخرین خرید موفق (پرداخت‌شده) — پایه‌ی Recency. */
+  /** Time of the last successful (paid) purchase — basis for Recency. */
   @Column({ name: 'last_purchase_at', type: 'timestamptz', nullable: true })
   lastPurchaseAt?: Date;
 
-  /** زمان اولین خرید موفق. */
+  /** Time of the first successful purchase. */
   @Column({ name: 'first_purchase_at', type: 'timestamptz', nullable: true })
   firstPurchaseAt?: Date;
 
-  /** مجموع مبلغ خریدهای پرداخت‌شده — پایه‌ی Monetary. */
+  /** Total amount of paid purchases — basis for Monetary. */
   @Column({
     name: 'total_spent',
     type: 'decimal',
@@ -63,11 +63,11 @@ export class User {
   })
   totalSpent: number;
 
-  /** تعداد سفارش‌های پرداخت‌شده — پایه‌ی Frequency. */
+  /** Number of paid orders — basis for Frequency. */
   @Column({ name: 'order_count', type: 'int', default: 0 })
   orderCount: number;
 
-  /** مبلغ آخرین خرید. */
+  /** Amount of the last purchase. */
   @Column({
     name: 'last_order_amount',
     type: 'decimal',
@@ -77,7 +77,7 @@ export class User {
   })
   lastOrderAmount?: number;
 
-  /** امتیازهای RFM (۱..۵) — با بازمحاسبه‌ی گروهی پر می‌شوند. */
+  /** RFM scores (1..5) — filled by the batch recomputation. */
   @Column({ name: 'rfm_r', type: 'smallint', nullable: true })
   rfmR?: number;
 
@@ -87,12 +87,12 @@ export class User {
   @Column({ name: 'rfm_m', type: 'smallint', nullable: true })
   rfmM?: number;
 
-  /** برچسب سگمنت مشتری (champion/loyal/at_risk/lost/new). */
+  /** Customer segment label (champion/loyal/at_risk/lost/new). */
   @Index()
   @Column({ name: 'rfm_segment', nullable: true })
   rfmSegment?: string;
 
-  /** انصراف از پیامک تبلیغاتی (کمپین‌ها این کاربران را حذف می‌کنند). */
+  /** Opt-out from promotional SMS (campaigns exclude these users). */
   @Column({ name: 'sms_opt_out', default: false })
   smsOptOut: boolean;
 

@@ -30,7 +30,7 @@ export class SmsController {
     private readonly campaignsService: SmsCampaignsService,
   ) {}
 
-  // ---- قالب‌ها ----
+  // ---- Templates ----
   @Get('templates')
   @ApiOperation({ summary: 'لیست قالب‌های پیامک (admin)' })
   listTemplates() {
@@ -63,7 +63,7 @@ export class SmsController {
     return this.smsService.sendTest(dto.templateId, dto.phone);
   }
 
-  // ---- آمار/لاگ ----
+  // ---- Stats/logs ----
   @Get('stats')
   getStats() {
     return this.smsService.getStats();
@@ -77,7 +77,7 @@ export class SmsController {
     );
   }
 
-  // ---- کمپین‌ها ----
+  // ---- Campaigns ----
   @Get('campaigns')
   listCampaigns(@Query('page') page?: string, @Query('limit') limit?: string) {
     return this.campaignsService.list(

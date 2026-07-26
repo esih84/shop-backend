@@ -1,5 +1,5 @@
 /**
- * تبدیل تاریخ میلادی به شمسی (جلالی) — الگوریتم استاندارد، بدون وابستگی خارجی.
+ * Converts a Gregorian date to Jalali (Persian) — standard algorithm, no external dependency.
  */
 export function gregorianToJalali(
   gy: number,
@@ -31,7 +31,7 @@ export function gregorianToJalali(
 }
 
 /**
- * خروجی فشرده‌ی تاریخ شمسی به شکل `YYYYMMDD` (مثل `14050416`) برای شماره‌ی سفارش.
+ * Compact Jalali date output in `YYYYMMDD` form (e.g. `14050416`) for order numbers.
  */
 export function toJalaliYmd(date: Date = new Date()): string {
   const [jy, jm, jd] = gregorianToJalali(

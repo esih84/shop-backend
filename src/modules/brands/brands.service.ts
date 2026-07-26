@@ -33,13 +33,13 @@ export class BrandsService {
 
   async findById(id: string): Promise<Brand> {
     const brand = await this.brandRepository.findOne({ where: { id } });
-    if (!brand) throw new NotFoundException('Brand not found');
+    if (!brand) throw new NotFoundException('برند یافت نشد');
     return brand;
   }
 
   async findBySlug(slug: string): Promise<Brand> {
     const brand = await this.brandRepository.findOne({ where: { slug } });
-    if (!brand) throw new NotFoundException('Brand not found');
+    if (!brand) throw new NotFoundException('برند یافت نشد');
     return brand;
   }
 

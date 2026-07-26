@@ -36,7 +36,7 @@ export class ReviewsService {
     return paginated(reviews, total, page, limit);
   }
 
-  /** لیست همه‌ی نظرات (ادمین) */
+  /** List of all reviews (admin) */
   async findAllForAdmin(page = 1, limit = 50) {
     const [reviews, total] = await this.reviewRepository.findAndCount({
       relations: { user: true, product: true },
@@ -65,14 +65,14 @@ export class ReviewsService {
 
   async approve(id: string): Promise<Review> {
     const review = await this.reviewRepository.findOne({ where: { id } });
-    if (!review) throw new NotFoundException("Review not found");
+    if (!review) throw new NotFoundException("دیدگاه یافت نشد");
     await this.reviewRepository.update(id, { isApproved: true });
     return { ...review, isApproved: true };
   }
 
   async remove(id: string, userId: string, isAdmin: boolean): Promise<void> {
     const review = await this.reviewRepository.findOne({ where: { id } });
-    if (!review) throw new NotFoundException("Review not found");
+    if (!review) throw new NotFoundException("دیدگاه یافت نشد");
     if (!isAdmin && review.userId !== userId) throw new ForbiddenException();
     await this.reviewRepository.remove(review);
   }

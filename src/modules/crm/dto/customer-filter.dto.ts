@@ -5,8 +5,8 @@ import { toNumber } from '../../../common/transforms';
 import { SEGMENTS } from '../rfm';
 
 /**
- * فیلتر مشتریان بر اساس فیلدهای RFM. هم برای لیست مشتریان داشبورد و هم برای
- * هدف‌گیری گیرنده‌های کمپین تبلیغاتی استفاده می‌شود.
+ * Filter customers by RFM fields. Used both for the dashboard customer list and for
+ * targeting recipients of a promotional campaign.
  */
 export class CustomerFilterDto {
   @ApiPropertyOptional({ enum: SEGMENTS, description: 'برچسب سگمنت' })

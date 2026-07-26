@@ -20,7 +20,7 @@ export interface UploadedImageUrls {
 export class UploadService {
   private readonly s3: S3Client;
   private readonly bucket: string;
-  /** پوشه‌ی پایه داخل باکت؛ بدون اسلش ابتدا/انتها */
+  /** Base folder inside the bucket; without leading/trailing slash */
   private readonly rootPrefix: string;
 
   constructor(private readonly configService: ConfigService) {
@@ -29,7 +29,7 @@ export class UploadService {
       endpoint: this.configService.get<string>("aws.endpoint"),
 
       forcePathStyle: true,
-      // تلاش مجدد در برابر خطاهای گذرای شبکه/DNS (مثل ENOTFOUND)
+      // Retry against transient network/DNS errors (e.g. ENOTFOUND)
       maxAttempts: 4,
       credentials: {
         accessKeyId: this.configService.get<string>("aws.accessKeyId") ?? "",
@@ -43,13 +43,13 @@ export class UploadService {
     ).replace(/^\/+|\/+$/g, "");
   }
 
-  /** کلید کامل داخل باکت را با احتساب پوشه‌ی پایه می‌سازد */
+  /** Builds the full key inside the bucket, including the base folder */
   private buildKey(path: string): string {
     return this.rootPrefix ? `${this.rootPrefix}/${path}` : path;
   }
 
   private getUrl(key: string): string {
-    // forcePathStyle=true → آدرس عمومی به‌صورت {endpoint}/{bucket}/{key}
+    // forcePathStyle=true → public URL as {endpoint}/{bucket}/{key}
     const endpoint = (
       this.configService.get<string>("aws.endpoint") ?? ""
     ).replace(/\/+$/, "");
@@ -66,7 +66,7 @@ export class UploadService {
         Key: key,
         Body: buffer,
         ContentType: contentType,
-        ACL: "public-read", // فایل به‌صورت عمومی قابل دسترسی باشد
+        ACL: "public-read", // Make the file publicly accessible
       }),
     );
     return this.getUrl(key);

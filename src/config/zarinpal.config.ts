@@ -1,7 +1,7 @@
 import { registerAs } from "@nestjs/config";
 
 /**
- * پیکربندی درگاه پرداخت زرین‌پال (حالت sandbox برای تست).
+ * Zarinpal payment gateway configuration (sandbox mode for testing).
  * https://www.zarinpal.com/docs/paymentGateway/sandBox.html
  */
 export default registerAs("zarinpal", () => ({

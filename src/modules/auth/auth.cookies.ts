@@ -3,21 +3,21 @@ import type { CookieOptions, Response } from 'express';
 export const ACCESS_TOKEN_COOKIE = 'access_token';
 export const REFRESH_TOKEN_COOKIE = 'refresh_token';
 
-const ACCESS_MAX_AGE = 60 * 60 * 1000; // 1 ساعت
-const REFRESH_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 روز
+const ACCESS_MAX_AGE = 60 * 60 * 1000; // 1 hour
+const REFRESH_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 function baseOptions(): CookieOptions {
   const isProd = process.env.NODE_ENV === 'production';
   return {
     httpOnly: true,
     secure: isProd,
-    // در پروداکشن اگر فرانت و بک روی دامنه‌های متفاوت باشند به 'none' نیاز است
+    // In production, 'none' is required if the frontend and backend are on different domains
     sameSite: isProd ? 'none' : 'lax',
     path: '/',
   };
 }
 
-/** کوکی‌های توکن را روی پاسخ ست می‌کند. */
+/** Sets the token cookies on the response. */
 export function setAuthCookies(
   res: Response,
   tokens: { accessToken: string; refreshToken: string },
@@ -32,7 +32,7 @@ export function setAuthCookies(
   });
 }
 
-/** کوکی‌های توکن را پاک می‌کند (logout). */
+/** Clears the token cookies (logout). */
 export function clearAuthCookies(res: Response): void {
   res.clearCookie(ACCESS_TOKEN_COOKIE, baseOptions());
   res.clearCookie(REFRESH_TOKEN_COOKIE, baseOptions());

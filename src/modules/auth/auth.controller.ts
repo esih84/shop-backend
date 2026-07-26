@@ -61,7 +61,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const token = req.cookies?.[REFRESH_TOKEN_COOKIE];
-    if (!token) throw new UnauthorizedException('Refresh token not found');
+    if (!token) throw new UnauthorizedException('توکن یافت نشد');
     const tokens = await this.authService.refreshToken(token);
     setAuthCookies(res, tokens);
     return { success: true };

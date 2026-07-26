@@ -18,7 +18,7 @@ export enum SmsMessageStatus {
   FAILED = 'failed',
 }
 
-/** لاگ هر پیامک ارسال‌شده — منبع آمار و ردیابی. */
+/** Log of each sent SMS — source for stats and tracking. */
 @Entity('sms_messages')
 export class SmsMessage {
   @PrimaryGeneratedColumn('uuid')

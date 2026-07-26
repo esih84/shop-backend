@@ -1,7 +1,7 @@
 /**
- * جایگاه‌های مجاز بنر — منبع حقیقت.
- * افزودن جایگاه جدید: مقدار را اینجا اضافه کنید و همین لیست را در
- * داشبورد (lib/types/banner.ts) و فروشگاه (types/banner.ts) همگام کنید.
+ * Allowed banner positions — source of truth.
+ * Adding a new position: add the value here and keep this list in sync in
+ * the dashboard (lib/types/banner.ts) and the storefront (types/banner.ts).
  */
 export const BANNER_POSITIONS = [
   "home_main",

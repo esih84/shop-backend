@@ -1,20 +1,20 @@
 /**
- * ترنسفورم‌های مشترک برای DTOها (مخصوصاً حالت multipart/form-data که همه‌ی
- * مقادیر به‌صورت رشته می‌رسند). با دکوراتور @Transform از class-transformer
- * استفاده می‌شوند:  `@Transform(toNumber)`.
+ * Shared transforms for DTOs (especially the multipart/form-data case where all
+ * values arrive as strings). Used via the @Transform decorator from class-transformer
+ * as follows:  `@Transform(toNumber)`.
  */
 
 type TransformArg = { value: unknown };
 
 /**
- * رشته‌ی خالی را به undefined تبدیل می‌کند تا در ویرایش جزئی (PartialType)
- * فیلدِ خالی نادیده گرفته شود و مقدار قبلی حفظ گردد، نه اینکه به
- * @IsNotEmpty/@IsUUID و... بخورد.
+ * Converts an empty string to undefined so that during a partial edit (PartialType)
+ * an empty field is ignored and the previous value is kept, rather than hitting
+ * @IsNotEmpty/@IsUUID, etc.
  */
 export const emptyToUndefined = ({ value }: TransformArg) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
-/** تبدیل رشته‌ی فرم به boolean؛ مقدار خالی → undefined */
+/** Converts a form string to boolean; empty value → undefined */
 export const toBoolean = ({ value }: TransformArg) =>
   value === "" || value === undefined || value === null
     ? undefined
@@ -24,7 +24,7 @@ export const toBoolean = ({ value }: TransformArg) =>
         ? false
         : value;
 
-/** تبدیل رشته‌ی فرم به number؛ مقدار خالی → undefined */
+/** Converts a form string to number; empty value → undefined */
 export const toNumber = ({ value }: TransformArg) =>
   typeof value === "string"
     ? value.trim() === ""
@@ -33,9 +33,9 @@ export const toNumber = ({ value }: TransformArg) =>
     : value;
 
 /**
- * در حالت multipart آرایه‌ها به‌صورت رشته‌ی JSON می‌آیند؛ این تابع آن‌ها را
- * parse می‌کند. رشته‌ی خالی → undefined و JSON نامعتبر بدون کرش به اعتبارسنجی
- * سپرده می‌شود.
+ * In multipart mode arrays arrive as a JSON string; this function parses
+ * them. Empty string → undefined, and invalid JSON is passed through to validation
+ * without crashing.
  */
 export const parseJsonArray = ({ value }: TransformArg) => {
   if (typeof value !== "string") return value;
@@ -49,8 +49,8 @@ export const parseJsonArray = ({ value }: TransformArg) => {
 };
 
 /**
- * رشته‌ی CSV مثل `"a,b,c"` را (که از query params می‌آید) به آرایه تبدیل می‌کند.
- * خالی → undefined؛ آرایه دست‌نخورده برمی‌گردد (اگر پارامتر تکراری داده شده باشد).
+ * Converts a CSV string like `"a,b,c"` (coming from query params) into an array.
+ * Empty → undefined; an array is returned untouched (if the param was repeated).
  */
 export const parseCsv = ({ value }: TransformArg) => {
   if (Array.isArray(value)) return value;

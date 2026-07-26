@@ -40,7 +40,7 @@ export class AuthService {
       const cooldownMs = 60 * 1000; // 1 minute cooldown
       if (Date.now() - recentOtp.createdAt.getTime() < cooldownMs) {
         throw new HttpException(
-          "Please wait before requesting another OTP",
+          "لطفاً پیش از درخواست کد جدید کمی صبر کنید",
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
@@ -67,16 +67,16 @@ export class AuthService {
       this.otpRepository.create({ phone, code, expiresAt }),
     );
 
-    // ارسال کد از طریق سرویس Lookup کاوه‌نگار. اگر تنظیمات پیامک کامل نباشد،
-    // SmsService فقط لاگ می‌کند و خطا نمی‌دهد (مناسب محیط توسعه).
+    // Send the code via the Kavenegar Lookup service. If the SMS settings are incomplete,
+    // SmsService just logs and does not throw (suitable for the development environment).
     await this.smsService.sendOtp(phone, code);
 
-    // در حالت توسعه برای راحتی تست، کد را در کنسول هم چاپ می‌کنیم.
+    // In development, for testing convenience, we also print the code to the console.
     if (this.configService.get("app.nodeEnv") !== "production") {
       console.log(`OTP for ${phone}: ${code}`);
     }
 
-    return { message: "OTP sent successfully" };
+    return { message: "کد تأیید با موفقیت ارسال شد" };
   }
 
   async verifyOtp(dto: VerifyOtpDto): Promise<{
@@ -92,22 +92,23 @@ export class AuthService {
       order: { createdAt: "DESC" },
     });
 
-    if (!otp) throw new UnauthorizedException("OTP not found or already used");
+    if (!otp)
+      throw new UnauthorizedException("کد تأیید یافت نشد یا قبلاً استفاده شده است");
     if (otp.expiresAt < new Date())
-      throw new UnauthorizedException("OTP expired");
+      throw new UnauthorizedException("کد تأیید منقضی شده است");
 
     const maxAttempts = this.configService.get<number>("app.otpMaxAttempts", 5);
     if (otp.attempts >= maxAttempts) {
       await this.otpRepository.update(otp.id, { verified: true });
       throw new HttpException(
-        "Too many attempts. Request a new OTP",
+        "تلاش بیش از حد مجاز؛ کد تأیید جدید درخواست کنید",
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
 
     if (otp.code !== code) {
       await this.otpRepository.update(otp.id, { attempts: otp.attempts + 1 });
-      throw new UnauthorizedException("Invalid OTP code");
+      throw new UnauthorizedException("کد تأیید نادرست است");
     }
 
     await this.otpRepository.update(otp.id, { verified: true });
@@ -139,10 +140,10 @@ export class AuthService {
         where: { id: payload.sub, isActive: true },
       });
 
-      if (!user) throw new UnauthorizedException("User not found");
+      if (!user) throw new UnauthorizedException("کاربر یافت نشد");
       return this.generateTokens(user);
     } catch {
-      throw new UnauthorizedException("Invalid or expired refresh token");
+      throw new UnauthorizedException("توکن نامعتبر یا منقضی شده است");
     }
   }
 

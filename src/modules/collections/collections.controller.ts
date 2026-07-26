@@ -26,7 +26,7 @@ export class CollectionsController {
     return this.collectionsService.findAll();
   }
 
-  // باید پیش از مسیر ':slug' باشد تا 'admin' به‌عنوان slug تفسیر نشود.
+  // Must come before the ':slug' route so 'admin' is not interpreted as a slug.
   @Get('admin/all')
   @Roles(Role.ADMIN)
   @ApiBearerAuth('access-token')

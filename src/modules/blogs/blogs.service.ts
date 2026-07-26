@@ -32,7 +32,7 @@ export class BlogsService {
     return paginated(blogs, total, page, limit);
   }
 
-  /** لیست همه‌ی مطالب (شامل پیش‌نویس‌ها) با صفحه‌بندی — پنل ادمین */
+  /** List of all posts (including drafts) with pagination — admin panel */
   async findAllAdmin(page = 1, limit = 20) {
     const [blogs, total] = await this.blogRepository.findAndCount({
       order: { createdAt: "DESC" },
@@ -44,19 +44,19 @@ export class BlogsService {
 
   async findBySlug(slug: string): Promise<Blog> {
     const blog = await this.blogRepository.findOne({ where: { slug } });
-    if (!blog) throw new NotFoundException("Blog not found");
+    if (!blog) throw new NotFoundException("مطلب یافت نشد");
     return blog;
   }
 
   async findById(id: string): Promise<Blog> {
     const blog = await this.blogRepository.findOne({ where: { id } });
-    if (!blog) throw new NotFoundException("Blog not found");
+    if (!blog) throw new NotFoundException("مطلب یافت نشد");
     return blog;
   }
 
   async update(id: string, dto: Partial<CreateBlogDto>): Promise<Blog> {
     const existing = await this.findById(id);
-    // فقط در «اولین انتشار» تاریخ انتشار را ثبت کن، نه در هر ویرایش.
+    // Set the publish date only on the first publish, not on every edit.
     const firstPublish = dto.isPublished && !existing.isPublished;
     await this.blogRepository.update(id, {
       ...dto,

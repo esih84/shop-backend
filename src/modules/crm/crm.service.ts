@@ -31,9 +31,9 @@ export class CrmService {
   ) {}
 
   /**
-   * ثبت یک خرید موفق روی پروفایل کاربر (Recency/Frequency/Monetary خام).
-   * از payment.verify پس از موفقیت پرداخت صدا زده می‌شود. سگمنت قاعده‌محور هم
-   * بلافاصله به‌روز می‌شود.
+   * Record a successful purchase on the user's profile (raw Recency/Frequency/Monetary).
+   * Called from payment.verify after a successful payment. The rule-based segment is also
+   * updated immediately.
    */
   async recordPurchase(
     userId: string,
@@ -58,7 +58,7 @@ export class CrmService {
     await this.userRepo.save(user);
   }
 
-  /** سازنده‌ی کوئری مشتریان بر اساس فیلتر RFM (مشترک لیست و کمپین). */
+  /** Builds the customers query based on the RFM filter (shared by list and campaign). */
   private buildQuery(filter: CustomerFilterDto): SelectQueryBuilder<User> {
     const qb = this.userRepo.createQueryBuilder('u');
 
@@ -92,7 +92,7 @@ export class CrmService {
     return qb;
   }
 
-  /** لیست مشتریان با فیلدهای RFM (صفحه‌بندی‌شده) برای داشبورد. */
+  /** Paginated list of customers with RFM fields for the dashboard. */
   async getCustomers(filter: CustomerFilterDto) {
     const page = filter.page ?? 1;
     const limit = Math.min(filter.limit ?? 20, 100);
@@ -104,7 +104,7 @@ export class CrmService {
     return paginated(items, total, page, limit);
   }
 
-  /** تعداد مشتری در هر سگمنت (برای نمای کلی داشبورد). */
+  /** Number of customers in each segment (for the dashboard overview). */
   async getSegmentCounts(): Promise<Record<string, number>> {
     const rows = await this.userRepo
       .createQueryBuilder('u')
@@ -121,7 +121,7 @@ export class CrmService {
     return result;
   }
 
-  /** گیرنده‌های کمپین (کاربران فعال، بدون opt-out، با نام پت برای شخصی‌سازی). */
+  /** Campaign recipients (active users, not opted out, with pet name for personalization). */
   async resolveRecipients(filter: CustomerFilterDto): Promise<RecipientUser[]> {
     const qb = this.buildQuery(filter)
       .andWhere('u.isActive = true')
@@ -130,7 +130,7 @@ export class CrmService {
     const users = await qb.getMany();
     if (!users.length) return [];
 
-    // اولین پت هر کاربر برای جایگزینی {pet}
+    // Each user's first pet, used to replace {pet}
     const ids = users.map((u) => u.id);
     const pets = await this.petRepo
       .createQueryBuilder('p')
@@ -150,9 +150,9 @@ export class CrmService {
   }
 
   /**
-   * بازمحاسبه‌ی گروهی امتیازهای کوانتایلی RFM و برچسب سگمنت برای همه‌ی کاربران.
-   * چون Recency با گذشت زمان تغییر می‌کند، این متد به‌صورت دستی (یا با cron روزانه)
-   * صدا زده می‌شود.
+   * Batch recomputation of RFM quantile scores and segment label for all users.
+   * Since Recency changes over time, this method is invoked manually (or via a daily cron)
+   * job.
    */
   async recomputeAll(): Promise<{ updated: number }> {
     const now = new Date();
@@ -163,7 +163,7 @@ export class CrmService {
 
     if (buyers.length) {
       const recencyDays = buyers.map((u) => daysSince(u.lastPurchaseAt, now) ?? 99999);
-      // Recency: روزهای کمتر بهتر → مقدار منفی برای امتیاز کوانتایلی
+      // Recency: fewer days is better → negative value for the quantile score
       const rScores = quintileScores(recencyDays.map((d) => -d));
       const fScores = quintileScores(buyers.map((u) => u.orderCount ?? 0));
       const mScores = quintileScores(buyers.map((u) => Number(u.totalSpent ?? 0)));
@@ -185,7 +185,7 @@ export class CrmService {
       await this.userRepo.save(buyers);
     }
 
-    // کاربران بدون خرید → prospect
+    // Users with no purchases → prospect
     await this.userRepo
       .createQueryBuilder()
       .update(User)

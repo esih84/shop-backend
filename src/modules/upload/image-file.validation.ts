@@ -1,9 +1,9 @@
 import { ParseFilePipeBuilder, HttpStatus } from '@nestjs/common';
 
 /**
- * Pipe اعتبارسنجی فایل تصویر برای آپلودهای داخل ماژول‌ها
- * (product / banner / category). فایل اختیاری است؛ اگر ارسال شود
- * باید تصویر و حداکثر ۱۰ مگابایت باشد.
+ * Image file validation pipe for uploads inside the modules
+ * (product / banner / category). The file is optional; if provided
+ * it must be an image and at most 10 MB.
  */
 export const imageFileValidationPipe = new ParseFilePipeBuilder()
   .addFileTypeValidator({ fileType: /^image\/(jpeg|png|webp|gif)$/ })

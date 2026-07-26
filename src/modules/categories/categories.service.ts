@@ -38,8 +38,8 @@ export class CategoriesService {
   }
 
   /**
-   * دسته‌های منتخب (isFeatured) و فعال — به‌صورت لیست تخت از هر سطح درخت،
-   * مرتب بر اساس order. برای بخش دسته‌بندی صفحه‌ی اصلی.
+   * Featured (isFeatured) and active categories — as a flat list from any tree level,
+   * ordered by `order`. For the categories section of the home page.
    */
   async findFeatured(): Promise<Category[]> {
     return this.categoryRepository.find({
@@ -50,13 +50,13 @@ export class CategoriesService {
 
   async findById(id: string): Promise<Category> {
     const category = await this.categoryRepository.findOne({ where: { id } });
-    if (!category) throw new NotFoundException("Category not found");
+    if (!category) throw new NotFoundException("دسته‌بندی یافت نشد");
     return category;
   }
 
   async findBySlug(slug: string): Promise<Category> {
     const category = await this.categoryRepository.findOne({ where: { slug } });
-    if (!category) throw new NotFoundException("Category not found");
+    if (!category) throw new NotFoundException("دسته‌بندی یافت نشد");
     return category;
   }
 

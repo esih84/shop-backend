@@ -1,18 +1,15 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { SmsTemplate, SmsEvent } from './entities/sms-template.entity';
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+import { SmsTemplate, SmsEvent } from "./entities/sms-template.entity";
 import {
   SmsMessage,
   SmsMessageStatus,
   SmsMessageType,
-} from './entities/sms-message.entity';
-import {
-  CreateSmsTemplateDto,
-  UpdateSmsTemplateDto,
-} from './dto/sms.dto';
-import { paginated } from '../../common/dto/paginated-result';
+} from "./entities/sms-message.entity";
+import { CreateSmsTemplateDto, UpdateSmsTemplateDto } from "./dto/sms.dto";
+import { paginated } from "../../common/dto/paginated-result";
 
 interface KavenegarLookupResponse {
   return?: { status?: number; message?: string };
@@ -34,9 +31,9 @@ export interface SendOptions {
 }
 
 /**
- * سرویس پیامک کاوه‌نگار. OTP از سرویس Lookup استفاده می‌کند؛ پیامک‌های تراکنشی و
- * تبلیغاتی از سرویس send (خط ارسال اختصاصی SMS_SENDER). اگر کلید/خط تنظیم نشده
- * باشد، پیامک شبیه‌سازی و لاگ می‌شود (محیط توسعه بدون خط).
+ * Kavenegar SMS service. OTP uses the Lookup service; transactional and
+ * promotional messages use the send service (dedicated SMS_SENDER line). If the key/line is not configured
+ * the SMS is simulated and logged (development environment without a line).
  */
 @Injectable()
 export class SmsService {
@@ -51,13 +48,13 @@ export class SmsService {
   ) {}
 
   // ---------------------------------------------------------------------------
-  // ارسال سطح‌پایین
+  // Low-level sending
   // ---------------------------------------------------------------------------
 
-  /** ارسال کد تأیید (OTP) با سرویس Lookup کاوه‌نگار. */
+  /** Send a verification code (OTP) via the Kavenegar Lookup service. */
   async sendOtp(phone: string, code: string): Promise<void> {
-    const apiKey = this.configService.get<string>('app.smsApiKey');
-    const template = this.configService.get<string>('app.smsTemplate');
+    const apiKey = this.configService.get<string>("app.smsApiKey");
+    const template = this.configService.get<string>("app.smsTemplate");
 
     if (!apiKey || !template) {
       this.logger.warn(
@@ -74,12 +71,12 @@ export class SmsService {
 
     let response: Response;
     try {
-      response = await fetch(url, { method: 'GET' });
+      response = await fetch(url, { method: "GET" });
     } catch (err) {
       this.logger.error(
         `Kavenegar request failed for ${phone}: ${(err as Error).message}`,
       );
-      throw new Error('SMS provider request failed');
+      throw new Error("ارتباط با سامانه پیامک برقرار نشد");
     }
 
     const body = (await response
@@ -91,7 +88,7 @@ export class SmsService {
       this.logger.error(
         `Kavenegar lookup failed for ${phone}: status=${status} message=${body?.return?.message}`,
       );
-      throw new Error('Failed to send verification SMS');
+      throw new Error("ارسال پیامک تأیید ناموفق بود");
     }
 
     this.logger.log(
@@ -99,16 +96,19 @@ export class SmsService {
     );
   }
 
-  /** ارسال یک پیامک متن‌آزاد از طریق سرویس send کاوه‌نگار (یا شبیه‌سازی). */
-  private async dispatch(phone: string, message: string): Promise<DispatchResult> {
-    const apiKey = this.configService.get<string>('app.smsApiKey');
-    const sender = this.configService.get<string>('app.smsSender');
+  /** Send a free-text SMS via the Kavenegar send service (or simulate it). */
+  private async dispatch(
+    phone: string,
+    message: string,
+  ): Promise<DispatchResult> {
+    const apiKey = this.configService.get<string>("app.smsApiKey");
+    const sender = this.configService.get<string>("app.smsSender");
 
     if (!apiKey || !sender) {
       this.logger.warn(
         `SMS simulated (SMS_API_KEY/SMS_SENDER missing) → ${phone}: ${message}`,
       );
-      return { ok: true, simulated: true, providerMessageId: 'simulated' };
+      return { ok: true, simulated: true, providerMessageId: "simulated" };
     }
 
     const url =
@@ -118,7 +118,7 @@ export class SmsService {
       `&message=${encodeURIComponent(message)}`;
 
     try {
-      const response = await fetch(url, { method: 'GET' });
+      const response = await fetch(url, { method: "GET" });
       const body = (await response
         .json()
         .catch(() => ({}))) as KavenegarLookupResponse;
@@ -131,14 +131,14 @@ export class SmsService {
       }
       return {
         ok: true,
-        providerMessageId: String(body?.entries?.[0]?.messageid ?? ''),
+        providerMessageId: String(body?.entries?.[0]?.messageid ?? ""),
       };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     }
   }
 
-  /** ارسال یک پیامک و ثبت لاگ آن. */
+  /** Send an SMS and log it. */
   async sendMessage(
     phone: string,
     message: string,
@@ -159,14 +159,14 @@ export class SmsService {
     return this.messageRepo.save(log);
   }
 
-  /** ارسال گروهی (برای کمپین)؛ هر پیام جداگانه لاگ می‌شود. خروجی: تعداد موفق/ناموفق. */
+  /** Bulk send (for a campaign); each message is logged separately. Output: success/failure counts. */
   async sendBulk(
     items: { phone: string; message: string; userId?: string }[],
-    opts: Omit<SendOptions, 'userId'>,
+    opts: Omit<SendOptions, "userId">,
   ): Promise<{ sent: number; failed: number }> {
     let sent = 0;
     let failed = 0;
-    // دسته‌های کوچک برای جلوگیری از فشار هم‌زمان
+    // Small batches to avoid concurrent load
     const chunkSize = 50;
     for (let i = 0; i < items.length; i += chunkSize) {
       const chunk = items.slice(i, i + chunkSize);
@@ -186,35 +186,38 @@ export class SmsService {
     return { sent, failed };
   }
 
-  /** جایگزینی placeholderهای متن قالب با مقادیر واقعی. */
-  renderTemplate(body: string, vars: Record<string, string | undefined>): string {
-    return body.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key] ?? '');
+  /** Replace the template's placeholders with real values. */
+  renderTemplate(
+    body: string,
+    vars: Record<string, string | undefined>,
+  ): string {
+    return body.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key] ?? "");
   }
 
   // ---------------------------------------------------------------------------
-  // مدیریت قالب‌ها
+  // Template management
   // ---------------------------------------------------------------------------
 
   findTemplates() {
-    return this.templateRepo.find({ order: { createdAt: 'DESC' } });
+    return this.templateRepo.find({ order: { createdAt: "DESC" } });
   }
 
   async findTemplate(id: string): Promise<SmsTemplate> {
     const t = await this.templateRepo.findOne({ where: { id } });
-    if (!t) throw new NotFoundException('قالب پیامک یافت نشد');
+    if (!t) throw new NotFoundException("قالب پیامک یافت نشد");
     return t;
   }
 
-  /** قالب فعالِ متناظر با یک رویداد (برای تریگرهای تراکنشی). */
+  /** The active template matching an event (for transactional triggers). */
   findActiveTemplate(event: SmsEvent, orderStatus?: string) {
     const qb = this.templateRepo
-      .createQueryBuilder('t')
-      .where('t.event = :event', { event })
-      .andWhere('t.isActive = true');
+      .createQueryBuilder("t")
+      .where("t.event = :event", { event })
+      .andWhere("t.isActive = true");
     if (event === SmsEvent.ORDER_STATUS) {
-      qb.andWhere('(t.orderStatus = :st OR t.orderStatus IS NULL)', {
+      qb.andWhere("(t.orderStatus = :st OR t.orderStatus IS NULL)", {
         st: orderStatus,
-      }).orderBy('t.orderStatus', 'ASC', 'NULLS LAST'); // قالب دقیق مقدم بر عمومی
+      }).orderBy("t.orderStatus", "ASC", "NULLS LAST"); // Specific template takes precedence over the generic one
     }
     return qb.getOne();
   }
@@ -234,15 +237,15 @@ export class SmsService {
     await this.templateRepo.delete(id);
   }
 
-  /** ارسال آزمایشی یک قالب به یک شماره. */
+  /** Send a test of a template to a phone number. */
   async sendTest(templateId: string, phone: string): Promise<SmsMessage> {
     const template = await this.findTemplate(templateId);
     const message = this.renderTemplate(template.body, {
-      name: 'کاربر نمونه',
-      pet: 'میو',
-      orderNumber: 'PL-000-0000',
-      status: 'نمونه',
-      amount: '۱۰۰٬۰۰۰',
+      name: "کاربر نمونه",
+      pet: "میو",
+      orderNumber: "PL-000-0000",
+      status: "نمونه",
+      amount: "۱۰۰٬۰۰۰",
     });
     return this.sendMessage(phone, message, {
       templateId,
@@ -251,7 +254,7 @@ export class SmsService {
   }
 
   // ---------------------------------------------------------------------------
-  // آمار و لاگ
+  // Stats and logs
   // ---------------------------------------------------------------------------
 
   async getStats() {
@@ -263,10 +266,10 @@ export class SmsService {
       where: { status: SmsMessageStatus.FAILED },
     });
     const byType = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.type', 'type')
-      .addSelect('COUNT(*)', 'count')
-      .groupBy('m.type')
+      .createQueryBuilder("m")
+      .select("m.type", "type")
+      .addSelect("COUNT(*)", "count")
+      .groupBy("m.type")
       .getRawMany<{ type: string; count: string }>();
     const typeBreakdown: Record<string, number> = {};
     for (const r of byType) typeBreakdown[r.type] = Number(r.count);
@@ -281,7 +284,7 @@ export class SmsService {
 
   async getMessages(page = 1, limit = 20) {
     const [items, total] = await this.messageRepo.findAndCount({
-      order: { createdAt: 'DESC' },
+      order: { createdAt: "DESC" },
       skip: (page - 1) * limit,
       take: Math.min(limit, 100),
     });

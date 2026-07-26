@@ -1,8 +1,8 @@
 import { registerAs } from '@nestjs/config';
 
 export default registerAs('redis', () => ({
-  // Redis اختیاری است؛ برای فعال‌سازی REDIS_ENABLED=true را تنظیم کنید.
-  // در حالت خاموش، cache روی حافظه‌ی محلی کار می‌کند و صف‌ها غیرفعال‌اند.
+  // Redis is optional; set REDIS_ENABLED=true to enable it.
+  // When disabled, cache runs in local memory and queues are turned off.
   enabled: process.env.REDIS_ENABLED === 'true',
   host: process.env.REDIS_HOST || 'localhost',
   port: parseInt(process.env.REDIS_PORT || '6379', 10),

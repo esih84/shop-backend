@@ -1,8 +1,8 @@
 import { ParseFilePipeBuilder, HttpStatus } from '@nestjs/common';
 
 /**
- * Pipe اعتبارسنجی فایل اکسل برای ورود گروهی محصولات.
- * فقط xlsx/xls (و در صورت نیاز csv) و حداکثر ۵ مگابایت. فایل الزامی است.
+ * Excel file validation pipe for bulk product import.
+ * Only xlsx/xls (and csv if needed) and at most 5 MB. The file is required.
  */
 export const excelFileValidationPipe = new ParseFilePipeBuilder()
   .addFileTypeValidator({

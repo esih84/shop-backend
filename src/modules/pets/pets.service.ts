@@ -19,7 +19,7 @@ export class PetsService {
     });
   }
 
-  /** لیست همه‌ی حیوانات خانگی همراه با صاحبشان (ادمین). */
+  /** List of all pets along with their owner (admin). */
   async findAllAdmin(page = 1, limit = 20) {
     const [pets, total] = await this.petRepository.findAndCount({
       relations: { user: true },
@@ -32,7 +32,7 @@ export class PetsService {
 
   async findOne(userId: string, id: string): Promise<Pet> {
     const pet = await this.petRepository.findOne({ where: { id, userId } });
-    if (!pet) throw new NotFoundException('Pet not found');
+    if (!pet) throw new NotFoundException('حیوان خانگی یافت نشد');
     return pet;
   }
 
@@ -52,7 +52,7 @@ export class PetsService {
     await this.petRepository.remove(pet);
   }
 
-  /** اگر پتی با این نام برای کاربر نبود، می‌سازد (برای ثبت سفارش). */
+  /** Creates a pet with this name for the user if none exists (for order placement). */
   async ensureByName(userId: string, name: string): Promise<Pet> {
     const trimmed = name.trim();
     const existing = await this.petRepository

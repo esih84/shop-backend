@@ -1,12 +1,12 @@
 import { Discount, DiscountType } from "./entities/discount.entity";
 
 /**
- * قیمت مؤثرِ محصول پس از اعمال تخفیف فعال را حساب می‌کند — منبع واحد حقیقت برای
- * همه‌ی مسیرهای پول (نمایش محصول، سبد، سفارش، کوپن).
+ * Computes the product's effective price after applying the active discount — single source of truth for
+ * all money paths (product display, cart, order, coupon).
  *
- * تخفیفِ فعال = isActive و در بازه‌ی تاریخ جاری. اگر چند تخفیف فعال باشند، آن‌که
- * بیشترین کاهش قیمت را می‌دهد انتخاب می‌شود. اگر تخفیف فعالی نباشد، قیمت = basePrice
- * و activeDiscount = null.
+ * Active discount = isActive and within the current date range. If multiple are active, the one
+ * that gives the largest price reduction is chosen. If none is active, price = basePrice
+ * and activeDiscount = null.
  */
 export function computeEffectivePrice(
   basePrice: number,

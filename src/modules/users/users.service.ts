@@ -14,7 +14,7 @@ export class UsersService {
 
   async findById(id: string): Promise<User> {
     const user = await this.userRepository.findOne({ where: { id } });
-    if (!user) throw new NotFoundException('User not found');
+    if (!user) throw new NotFoundException('کاربر یافت نشد');
     return user;
   }
 

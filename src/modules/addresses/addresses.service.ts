@@ -22,13 +22,13 @@ export class AddressesService {
     const address = await this.addressRepository.findOne({
       where: { id, userId },
     });
-    if (!address) throw new NotFoundException('Address not found');
+    if (!address) throw new NotFoundException('آدرس یافت نشد');
     return address;
   }
 
   async create(userId: string, dto: CreateAddressDto): Promise<Address> {
     const count = await this.addressRepository.count({ where: { userId } });
-    // اولین آدرس همیشه پیش‌فرض می‌شود
+    // The first address always becomes the default
     const isDefault = count === 0 ? true : (dto.isDefault ?? false);
     if (isDefault && count > 0) {
       await this.addressRepository.update({ userId }, { isDefault: false });
@@ -64,7 +64,7 @@ export class AddressesService {
   async remove(userId: string, id: string): Promise<void> {
     const address = await this.findOne(userId, id);
     await this.addressRepository.remove(address);
-    // اگر آدرس پیش‌فرض حذف شد، جدیدترین آدرس باقی‌مانده پیش‌فرض می‌شود
+    // If the default address is deleted, the newest remaining address becomes the default
     if (address.isDefault) {
       const next = await this.addressRepository.findOne({
         where: { userId },

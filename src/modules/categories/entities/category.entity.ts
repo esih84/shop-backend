@@ -38,7 +38,7 @@ export class Category {
   @Column({ default: true })
   isActive: boolean;
 
-  /** نمایش در بخش دسته‌بندی صفحه‌ی اصلی (برای زیردسته‌های منتخب هم استفاده می‌شود). */
+  /** Shown in the home page categories section (also used for featured subcategories). */
   @Index()
   @Column({ name: 'is_featured', default: false })
   isFeatured: boolean;

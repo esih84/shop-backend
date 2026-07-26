@@ -8,13 +8,13 @@ import {
 } from 'typeorm';
 import { OrderStatus } from '../../orders/entities/order.entity';
 
-/** رویدادی که این قالب پیامک را فعال می‌کند. */
+/** The event that triggers this SMS template. */
 export enum SmsEvent {
-  /** پس از پرداخت موفق سفارش. */
+  /** After a successful order payment. */
   PURCHASE_PAID = 'purchase_paid',
-  /** پس از تغییر وضعیت سفارش (با orderStatus مشخص می‌شود کدام وضعیت). */
+  /** After an order status change (orderStatus specifies which status). */
   ORDER_STATUS = 'order_status',
-  /** قالب پایه برای کمپین تبلیغاتی. */
+  /** Base template for a promotional campaign. */
   PROMOTIONAL = 'promotional',
 }
 
@@ -26,7 +26,7 @@ export class SmsTemplate {
   @Column()
   name: string;
 
-  /** متن پیامک با placeholderها: {name} {pet} {orderNumber} {status} {amount} */
+  /** SMS body with placeholders: {name} {pet} {orderNumber} {status} {amount} */
   @Column({ type: 'text' })
   body: string;
 
@@ -34,7 +34,7 @@ export class SmsTemplate {
   @Column({ type: 'enum', enum: SmsEvent })
   event: SmsEvent;
 
-  /** برای event=order_status: کدام وضعیت این پیامک را می‌زند (خالی = همه‌ی وضعیت‌ها). */
+  /** For event=order_status: which status triggers this SMS (empty = all statuses). */
   @Column({
     name: 'order_status',
     type: 'enum',

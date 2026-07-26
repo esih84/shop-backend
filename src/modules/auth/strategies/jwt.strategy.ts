@@ -14,7 +14,7 @@ interface JwtPayload {
   role: string;
 }
 
-/** توکن را اول از کوکی httpOnly و در صورت نبود از هدر Bearer می‌خواند. */
+/** Reads the token first from the httpOnly cookie, and from the Bearer header if absent. */
 const extractJwt = ExtractJwt.fromExtractors([
   (req: Request) => req?.cookies?.[ACCESS_TOKEN_COOKIE] ?? null,
   ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -38,7 +38,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const user = await this.userRepository.findOne({
       where: { id: payload.sub, isActive: true },
     });
-    if (!user) throw new UnauthorizedException('User not found or inactive');
+    if (!user) throw new UnauthorizedException('کاربر یافت نشد یا غیرفعال است');
     return user;
   }
 }

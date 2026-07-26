@@ -1,6 +1,6 @@
 /**
- * قرارداد واحد پاسخ لیست‌های صفحه‌بندی‌شده در کل API.
- * همه‌ی اندپوینت‌های لیستی باید این شکل را برگردانند تا فرانت یکدست مصرف کند:
+ * Unified response contract for paginated list endpoints across the whole API.
+ * All list endpoints must return this shape so the frontend consumes them uniformly:
  *   { data: T[], total, page, limit, totalPages }
  */
 export interface PaginatedResult<T> {

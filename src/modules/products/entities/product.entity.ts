@@ -54,7 +54,7 @@ export class Product {
   @Column({ name: 'is_active', default: true })
   isActive: boolean;
 
-  /** ترتیب نمایش دستی (عدد بزرگ‌تر = بالاتر). برای پین‌کردن محصولات خاص. */
+  /** Manual display order (larger number = higher). For pinning specific products. */
   @Index()
   @Column({ name: 'display_order', type: 'int', default: 0 })
   displayOrder: number;
@@ -67,7 +67,7 @@ export class Product {
   @JoinColumn({ name: 'category_id' })
   category?: Category;
 
-  /** برند محصول (هر محصول حداکثر یک برند دارد). */
+  /** Product brand (each product has at most one brand). */
   @Index()
   @Column({ name: 'brand_id', nullable: true })
   brandId?: string;
@@ -77,9 +77,9 @@ export class Product {
   brand?: Brand;
 
   /**
-   * دسته‌های محصول (چند‌مقداری). یک محصول می‌تواند زیرمجموعه‌ی چند دسته باشد.
-   * `category`/`categoryId` بالا همچنان دسته‌ی «اصلی» (برای breadcrumb/سازگاری) است
-   * و معمولاً اولین عضو همین مجموعه است.
+   * Product categories (multi-valued). A product can belong to multiple categories.
+   * The `category`/`categoryId` above is still the "primary" category (for breadcrumb/compatibility)
+   * and is usually the first member of this set.
    */
   @ManyToMany(() => Category, { cascade: false })
   @JoinTable({

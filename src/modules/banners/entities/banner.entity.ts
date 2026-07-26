@@ -26,7 +26,7 @@ export class Banner {
   @Column({ nullable: true })
   link?: string;
 
-  /** متن دکمه‌ی روی بنر؛ خالی باشد دکمه نمایش داده نمی‌شود */
+  /** Button text on the banner; if empty, the button is not shown */
   @Column({ name: "button_text", nullable: true })
   buttonText?: string;
 

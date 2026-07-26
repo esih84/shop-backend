@@ -30,7 +30,7 @@ export class WishlistService {
     const exists = await this.wishlistRepository.findOne({
       where: { userId, productId },
     });
-    if (exists) throw new ConflictException("Item already in wishlist");
+    if (exists) throw new ConflictException("این محصول از قبل در علاقه‌مندی‌ها است");
 
     return this.wishlistRepository.save(
       this.wishlistRepository.create({ userId, productId }),
@@ -41,7 +41,7 @@ export class WishlistService {
     const item = await this.wishlistRepository.findOne({
       where: { userId, productId },
     });
-    if (!item) throw new NotFoundException("Item not in wishlist");
+    if (!item) throw new NotFoundException("این محصول در علاقه‌مندی‌ها نیست");
     await this.wishlistRepository.remove(item);
   }
 }

@@ -35,7 +35,7 @@ export class LoyaltyService {
     dto: Partial<CreateLoyaltyTierDto>,
   ): Promise<LoyaltyTier> {
     const tier = await this.tierRepository.findOne({ where: { id } });
-    if (!tier) throw new NotFoundException("Tier not found");
+    if (!tier) throw new NotFoundException("سطح باشگاه مشتریان یافت نشد");
     Object.assign(tier, dto);
     return this.tierRepository.save(tier);
   }

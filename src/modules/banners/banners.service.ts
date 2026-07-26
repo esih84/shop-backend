@@ -39,7 +39,7 @@ export class BannersService {
     });
   }
 
-  /** لیست همه‌ی بنرها (شامل غیرفعال) با صفحه‌بندی — پنل ادمین */
+  /** List of all banners (including inactive) with pagination — admin panel */
   async findAllAdmin(page = 1, limit = 20) {
     const [data, total] = await this.bannerRepository.findAndCount({
       order: { order: 'ASC', createdAt: 'DESC' },
@@ -82,7 +82,7 @@ export class BannersService {
     files?: BannerImageFiles,
   ): Promise<Banner> {
     const banner = await this.bannerRepository.findOne({ where: { id } });
-    if (!banner) throw new NotFoundException("Banner not found");
+    if (!banner) throw new NotFoundException("بنر یافت نشد");
 
     const imageFile = files?.image?.[0];
     if (imageFile) {

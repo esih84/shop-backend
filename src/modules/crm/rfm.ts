@@ -1,5 +1,5 @@
 /**
- * توابع خالص RFM/سگمنت‌بندی مشتری. بدون وابستگی به دیتابیس تا تست‌پذیر باشند.
+ * Pure RFM / customer segmentation functions. No database dependency, so they are testable.
  */
 
 export interface CustomerStats {
@@ -9,13 +9,13 @@ export interface CustomerStats {
 }
 
 export interface SegmentThresholds {
-  /** حداقل مبلغ کل برای «قهرمان/VIP» (تومان). */
+  /** Minimum total amount for "champion/VIP" (Toman). */
   championMinSpent: number;
-  /** مرز روزهای «در معرض ریزش» (بیش از این و کمتر از lostDays). */
+  /** Day threshold for "at risk" (more than this and less than lostDays). */
   atRiskDays: number;
-  /** مرز روزهای «از دست‌رفته». */
+  /** Day threshold for "lost". */
   lostDays: number;
-  /** حداقل تعداد سفارش برای «وفادار». */
+  /** Minimum order count for "loyal". */
   loyalMinOrders: number;
 }
 
@@ -26,7 +26,7 @@ export const DEFAULT_THRESHOLDS: SegmentThresholds = {
   loyalMinOrders: 3,
 };
 
-/** برچسب‌های سگمنت (کلید یکسان در بک‌اند/داشبورد). */
+/** Segment labels (same key in backend/dashboard). */
 export const SEGMENTS = [
   'champion',
   'loyal',
@@ -45,7 +45,7 @@ export function daysSince(date: Date | null | undefined, now = new Date()): numb
 }
 
 /**
- * سگمنت قاعده‌محور (بدون نیاز به batch؛ همیشه تازه). ترتیب شرط‌ها مهم است.
+ * Rule-based segment (no batch needed; always fresh). The order of conditions matters.
  */
 export function computeSegment(
   s: CustomerStats,
@@ -56,7 +56,7 @@ export function computeSegment(
   const days = daysSince(s.lastPurchaseAt, now) ?? 0;
   if (days > t.lostDays) return 'lost';
   if (days > t.atRiskDays) return 'at_risk';
-  // خریداران اخیر (کمتر از atRiskDays روز)
+  // Recent buyers (fewer than atRiskDays days)
   if (s.totalSpent >= t.championMinSpent && s.orderCount >= 2) return 'champion';
   if (s.orderCount >= t.loyalMinOrders) return 'loyal';
   if (s.orderCount <= 1) return 'new';
@@ -64,8 +64,8 @@ export function computeSegment(
 }
 
 /**
- * امتیازدهی کوانتایلی (۱..۵) به یک بردار مقدار. مقدار بزرگ‌تر امتیاز بالاتر
- * (برای Frequency/Monetary). برای Recency باید مقدار «روزهای گذشته» را منفی/معکوس داد.
+ * Quantile scoring (1..5) of a value vector. A larger value gets a higher score
+ * (for Frequency/Monetary). For Recency, the "days elapsed" value must be negated/inverted.
  */
 export function quintileScores(values: number[]): number[] {
   const n = values.length;
@@ -74,7 +74,7 @@ export function quintileScores(values: number[]): number[] {
   indexed.sort((a, b) => a.v - b.v);
   const scores = new Array<number>(n);
   indexed.forEach((item, rank) => {
-    // rank 0..n-1 → امتیاز ۱..۵
+    // rank 0..n-1 → score 1..5
     const score = Math.min(5, Math.floor((rank / n) * 5) + 1);
     scores[item.i] = score;
   });

@@ -21,7 +21,7 @@ async function bootstrap() {
 
   // Security
   app.use(helmet());
-  // در production فهرست origin‌های مجاز (فروشگاه + داشبورد) از CORS_ORIGINS خوانده می‌شود.
+  // In production the allowed origins (storefront + dashboard) are read from CORS_ORIGINS.
   const corsOrigins = (configService.get<string>("app.corsOrigins") || "")
     .split(",")
     .map((s) => s.trim())

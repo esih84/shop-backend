@@ -19,11 +19,11 @@ export class CreateAttributeDto {
 }
 
 /**
- * attributes را از رشته‌ی JSON (حالت multipart) یا آرایه (حالت JSON) به
- * نمونه‌های واقعی CreateAttributeDto تبدیل می‌کند. ساختن نمونه‌ی کلاس ضروری است
- * چون class-validator اعتبارسنجی nested را بر اساس constructor هر آیتم انجام
- * می‌دهد؛ آبجکت خام (بدون متادیتا) با whitelist خطای «key should not exist» می‌دهد.
- * ضمناً فقط key/value نگه داشته می‌شود تا فیلدهای اضافی (id/productId) رد شوند.
+ * Converts attributes from a JSON string (multipart mode) or an array (JSON mode) into
+ * real CreateAttributeDto instances. Building class instances is necessary
+ * because class-validator validates nested items based on each item's constructor,
+ * so a raw object (without metadata) triggers a "key should not exist" error under whitelist.
+ * Also, only key/value are kept so extra fields (id/productId) are dropped.
  */
 function toAttributeInstances({ value }: { value: unknown }) {
   let arr: unknown = value;
@@ -94,14 +94,14 @@ export class CreateProductDto {
 }
 
 /**
- * برای ویرایش: همه‌ی فیلدها optional می‌شوند تا ارسال جزئی (partial) مجاز باشد.
- * هر فیلدی که فرستاده نشود، مقدار قبلی محصول حفظ می‌گردد (در سرویس).
+ * For editing: all fields become optional so a partial submission is allowed.
+ * Any field not sent keeps the product's previous value (in the service).
  */
 export class UpdateProductDto extends PartialType(CreateProductDto) {
-  // attributes به‌صورت صریح بازتعریف می‌شود چون PartialType دکوراتور
-  // @Type(() => CreateAttributeDto) را برای nested به‌درستی منتقل نمی‌کند و
-  // در نتیجه با whitelist/forbidNonWhitelisted خطای «key should not exist»
-  // برای هر مشخصه رخ می‌دهد.
+  // attributes is redefined explicitly because PartialType does not correctly
+  // carry over the @Type(() => CreateAttributeDto) decorator for nested items, and
+  // as a result, with whitelist/forbidNonWhitelisted, a "key should not exist" error
+  // occurs for each attribute.
   @ApiPropertyOptional({
     type: [CreateAttributeDto],
     description: 'در حالت multipart به‌صورت رشته‌ی JSON ارسال شود',

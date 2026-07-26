@@ -30,7 +30,7 @@ export class CollectionsService {
     return this.collectionRepository.find({ where: { isActive: true } });
   }
 
-  /** لیست همه‌ی کالکشن‌ها (شامل غیرفعال) با صفحه‌بندی — پنل ادمین */
+  /** List of all collections (including inactive) with pagination — admin panel */
   async findAllAdmin(page = 1, limit = 20) {
     const [data, total] = await this.collectionRepository.findAndCount({
       order: { createdAt: "DESC" },
@@ -45,7 +45,7 @@ export class CollectionsService {
       where: { slug },
       relations: { products: { images: true } },
     });
-    if (!col) throw new NotFoundException("Collection not found");
+    if (!col) throw new NotFoundException("مجموعه یافت نشد");
     return col;
   }
 
@@ -62,7 +62,7 @@ export class CollectionsService {
           products: true,
         },
       });
-      if (!collection) throw new NotFoundException();
+      if (!collection) throw new NotFoundException("مجموعه یافت نشد");
       collection.products = await this.productRepository.findBy({
         id: In(productIds),
       });
