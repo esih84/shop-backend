@@ -28,11 +28,11 @@ export class Cart {
   @OneToMany(() => CartItem, (item) => item.cart, { cascade: true })
   items: CartItem[];
 
-  /** کد تخفیف اعمال‌شده روی سبد (مدل دیجی‌کالا) — هنگام ثبت سفارش مستقیم استفاده می‌شود. */
+  /** Coupon code applied to the cart (Digikala model) — used directly when placing the order. */
   @Column({ name: 'coupon_code', type: 'varchar', nullable: true })
   couponCode?: string | null;
 
-  /** مبلغ تخفیف محاسبه‌شده‌ی همان کوپن؛ هنگام تغییر اقلام سبد صفر می‌شود. */
+  /** Computed discount amount of that coupon; reset to zero when cart items change. */
   @Column({ name: 'discount_amount', type: 'decimal', precision: 12, scale: 2, default: 0 })
   discountAmount: number;
 

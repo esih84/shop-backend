@@ -1,4 +1,5 @@
-import { IsUUID, IsInt, Min } from 'class-validator';
+import { IsUUID, IsInt, Min, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class AddCartItemDto {
@@ -8,4 +9,13 @@ export class AddCartItemDto {
 
 export class UpdateCartItemDto {
   @ApiProperty() @IsInt() @Min(1) quantity: number;
+}
+
+/** Bulk-merge input: the guest cart items to fold into the server cart in a single request. */
+export class MergeCartDto {
+  @ApiProperty({ type: [AddCartItemDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AddCartItemDto)
+  items: AddCartItemDto[];
 }

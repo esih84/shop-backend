@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { CartService } from './cart.service';
-import { AddCartItemDto, UpdateCartItemDto } from './dto/cart.dto';
+import { AddCartItemDto, UpdateCartItemDto, MergeCartDto } from './dto/cart.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 
@@ -21,6 +21,12 @@ export class CartController {
   @ApiOperation({ summary: 'Add item to cart' })
   addItem(@CurrentUser() user: User, @Body() dto: AddCartItemDto) {
     return this.cartService.addItem(user, dto);
+  }
+
+  @Post('merge')
+  @ApiOperation({ summary: 'Merge guest cart items into the server cart (bulk)' })
+  merge(@CurrentUser() user: User, @Body() dto: MergeCartDto) {
+    return this.cartService.mergeItems(user, dto);
   }
 
   @Put('items/:id')
