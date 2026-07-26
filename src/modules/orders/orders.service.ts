@@ -2,7 +2,6 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  OnModuleInit,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository, DataSource, EntityManager, In } from "typeorm";
@@ -12,6 +11,7 @@ import { Cart } from "../cart/entities/cart.entity";
 import { CartItem } from "../cart/entities/cart-item.entity";
 import { CartService } from "../cart/cart.service";
 import { Product } from "../products/entities/product.entity";
+import { Discount } from "../products/entities/discount.entity";
 import { computeEffectivePrice } from "../products/product-pricing.util";
 import { ProductImage } from "../products/entities/product-image.entity";
 import { Coupon } from "../coupons/entities/coupon.entity";
@@ -26,10 +26,11 @@ import { User } from "../users/entities/user.entity";
 import { paginated } from "../../common/dto/paginated-result";
 import { PetsService } from "../pets/pets.service";
 import { SmsNotificationsService } from "../sms/sms-notifications.service";
+import { CancellationReasonsService } from "../cancellation-reasons/cancellation-reasons.service";
 import { toJalaliYmd } from "../../common/utils/jalali";
 
 @Injectable()
-export class OrdersService implements OnModuleInit {
+export class OrdersService {
   constructor(
     @InjectRepository(Order)
     private readonly orderRepository: Repository<Order>,
@@ -47,20 +48,14 @@ export class OrdersService implements OnModuleInit {
     private readonly dataSource: DataSource,
     private readonly petsService: PetsService,
     private readonly smsNotifications: SmsNotificationsService,
+    private readonly reasonsService: CancellationReasonsService,
   ) {}
-
-  // سکانس شماره‌ی سفارش را (اگر نبود) می‌سازد تا شماره‌ها امن و پیوسته باشند.
-  async onModuleInit(): Promise<void> {
-    await this.dataSource.query(
-      "CREATE SEQUENCE IF NOT EXISTS orders_number_seq START 1001",
-    );
-  }
 
   async createFromCart(user: User, dto: CreateOrderDto): Promise<Order> {
     const cart = await this.cartService.getOrCreateCart(user.id);
 
     if (!cart?.items?.length) {
-      throw new BadRequestException("Cart is empty");
+      throw new BadRequestException("سبد خرید خالی است");
     }
 
     const createdOrder = await this.dataSource.transaction(async (manager) => {
@@ -68,29 +63,46 @@ export class OrdersService implements OnModuleInit {
       let discountAmount = 0;
       const orderItems: Partial<OrderItem>[] = [];
 
-      // فقط اعتبارسنجی و محاسبه‌ی مبالغ (snapshot). موجودی اینجا کم نمی‌شود؛
-      // مصرف منابع فقط هنگام تأیید موفق پرداخت در confirmPaidOrder انجام می‌گیرد.
-      for (const item of cart.items) {
-        const product = await manager.findOne(Product, {
-          where: { id: item.productId },
-          relations: { discounts: true },
-        });
+      // Reserve stock at order creation: lock the product rows (no relation joins, since
+      // Postgres FOR UPDATE can't join the discounts side), validate, snapshot the effective
+      // price onto each OrderItem, and decrement (reserve) stock. If the order stays unpaid
+      // it is cancelled later and this reserved stock is returned (see cancelUnpaidOrder).
+      const productIds = cart.items.map((it) => it.productId);
+      const products = await manager.find(Product, {
+        where: { id: In(productIds) },
+        lock: { mode: "pessimistic_write" },
+      });
+      const productById = new Map(products.map((p) => [p.id, p]));
 
+      // Discounts are read separately (pricing only) so the locked query stays join-free.
+      const discountRows = await manager.find(Discount, {
+        where: { productId: In(productIds) },
+      });
+      const discountsByProduct = new Map<string, Discount[]>();
+      for (const d of discountRows) {
+        const arr = discountsByProduct.get(d.productId) ?? [];
+        arr.push(d);
+        discountsByProduct.set(d.productId, arr);
+      }
+
+      for (const item of cart.items) {
+        const product = productById.get(item.productId);
         if (!product || !product.isActive) {
           throw new BadRequestException(
-            `Product ${item.productId} is no longer available`,
+            "یکی از محصولات سبد خرید دیگر در دسترس نیست",
           );
         }
         if (product.stock < item.quantity) {
           throw new BadRequestException(
-            `Insufficient stock for ${product.name}`,
+            `موجودی «${product.name}» کافی نیست`,
           );
         }
 
-        // قیمت مؤثر با تخفیف محصول (منبع واحد حقیقت) — روی OrderItem snapshot می‌شود.
+        // Effective price with product discount (single source of truth) — snapshotted onto the OrderItem.
+        const originalUnitPrice = Number(product.basePrice);
         const { price: unitPrice } = computeEffectivePrice(
-          Number(product.basePrice),
-          product.discounts,
+          originalUnitPrice,
+          discountsByProduct.get(product.id),
         );
         const itemTotal = unitPrice * item.quantity;
         totalAmount += itemTotal;
@@ -100,11 +112,20 @@ export class OrdersService implements OnModuleInit {
           productName: product.name,
           quantity: item.quantity,
           unitPrice,
+          originalUnitPrice,
           totalPrice: itemTotal,
         });
+
+        // Reserve stock (returned via cancelUnpaidOrder if the order is later cancelled unpaid).
+        await manager.decrement(
+          Product,
+          { id: product.id },
+          "stock",
+          item.quantity,
+        );
       }
 
-      // کوپن به‌سبک دیجی‌کالا: تخفیف قبلاً هنگام اعمال روی سبد ذخیره شده؛ اینجا بازمحاسبه نمی‌شود.
+      // Digikala-style coupon: the discount was already stored when applied to the cart; not recomputed here.
       let appliedCouponCode: string | undefined;
       if (cart.couponCode && Number(cart.discountAmount) > 0) {
         const coupon = await manager.findOne(Coupon, {
@@ -114,7 +135,7 @@ export class OrdersService implements OnModuleInit {
           const couponDiscount = Number(cart.discountAmount);
           appliedCouponCode = coupon.code;
           discountAmount += couponDiscount;
-          // ثبت CouponUsage به confirmPaidOrder (پس از موفقیت پرداخت) موکول می‌شود.
+          // Recording CouponUsage is deferred to confirmPaidOrder (after a successful payment).
         }
       }
 
@@ -127,13 +148,13 @@ export class OrdersService implements OnModuleInit {
         if (loyalty && loyalty.availablePoints >= dto.pointsToRedeem) {
           pointsRedeemedAmount = dto.pointsToRedeem / 100; // 100 points = 1 currency unit
           discountAmount += pointsRedeemedAmount;
-          // خرج امتیاز به confirmPaidOrder (پس از موفقیت پرداخت) موکول می‌شود.
+          // Spending loyalty points is deferred to confirmPaidOrder (after a successful payment).
         }
       }
 
       const finalAmount = Math.max(0, totalAmount - discountAmount);
 
-      // شماره‌ی سفارش خوانا: PL-<تاریخ شمسی>-<شماره‌ی سکانس> (مثل PL-14050416-1001)
+      // Human-readable order number: PL-<Jalali date>-<sequence number> (e.g. PL-14050416-1001)
       const seqRows = (await manager.query(
         "SELECT nextval('orders_number_seq') AS n",
       )) as Array<{ n: string }>;
@@ -154,7 +175,7 @@ export class OrdersService implements OnModuleInit {
         }),
       );
 
-      // ذخیره‌ی نام/نام‌خانوادگی گیرنده روی پروفایل کاربر برای پیش‌پُرکردن سفارش‌های بعدی
+      // Save the recipient's first/last name on the user profile to pre-fill future orders
       const sa = dto.shippingAddress;
       if (sa) {
         const patch: Partial<User> = {};
@@ -167,11 +188,12 @@ export class OrdersService implements OnModuleInit {
         }
       }
 
-      // سبد اینجا خالی نمی‌شود؛ خالی‌کردن سبد به confirmPaidOrder (پس از پرداخت موفق) موکول است.
+      // Clear the cart right after the order is created (stock is already reserved).
+      await manager.delete(CartItem, { cartId: cart.id });
       return order;
     });
 
-    // ذخیره‌ی نام پت در جدول پت‌ها؛ خطای آن نباید ثبت سفارش را شکست دهد
+    // Save the pet name in the pets table; a failure here must not break order placement
     const petName = dto.shippingAddress?.petName;
     if (typeof petName === "string" && petName.trim()) {
       try {
@@ -183,40 +205,19 @@ export class OrdersService implements OnModuleInit {
   }
 
   /**
-   * مصرف واقعی منابع پس از پرداخت موفق — کم‌کردن موجودی، ثبت مصرف کوپن، خرج امتیاز،
-   * خالی‌کردن سبد و CONFIRMED کردن سفارش. باید داخل تراکنش فراخواننده (verify پرداخت)
-   * اجرا شود تا با PAID شدن پرداخت یک واحد اتمیک بسازد. اگر موجودی لحظه‌ی پرداخت کافی
-   * نباشد throw می‌کند تا کل تراکنش (از جمله PAID شدن) rollback شود.
+   * Resource consumption after a successful payment — recording coupon usage, spending points,
+   * clearing the cart, and setting the order to PAID. Must run inside the caller's transaction
+   * (payment verify) so it forms a single atomic unit with the payment becoming PAID.
+   *
+   * Stock is NOT touched here: it was already reserved (decremented) at order creation
+   * (createFromCart). On unpaid cancellation it is returned via cancelUnpaidOrder.
    */
   async confirmPaidOrder(
     manager: EntityManager,
     order: Order,
     paidAt: Date = new Date(),
   ): Promise<void> {
-    const items = await manager.find(OrderItem, {
-      where: { orderId: order.id },
-    });
-
-    // ۱) کم‌کردن موجودی با قفل و اعتبارسنجی مجدد (زمان بین ثبت سفارش و پرداخت گذشته است)
-    for (const item of items) {
-      const product = await manager.findOne(Product, {
-        where: { id: item.productId },
-        lock: { mode: "pessimistic_write" },
-      });
-      if (!product || !product.isActive) {
-        throw new BadRequestException(
-          `Product ${item.productId} is no longer available`,
-        );
-      }
-      if (product.stock < item.quantity) {
-        throw new BadRequestException(`Insufficient stock for ${product.name}`);
-      }
-      await manager.update(Product, product.id, {
-        stock: product.stock - item.quantity,
-      });
-    }
-
-    // ۲) ثبت مصرف کوپن (تخفیف کوپن = کل تخفیف منهای معادل امتیاز خرج‌شده)
+    // 1) Record coupon usage (coupon discount = total discount minus the spent-points equivalent)
     if (order.couponCode) {
       const coupon = await manager.findOne(Coupon, {
         where: { code: order.couponCode, isActive: true },
@@ -235,7 +236,7 @@ export class OrdersService implements OnModuleInit {
       }
     }
 
-    // ۳) خرج امتیاز وفاداری
+    // 2) Spend loyalty points
     if (order.pointsRedeemed && order.pointsRedeemed > 0) {
       const loyalty = await manager.findOne(UserLoyalty, {
         where: { userId: order.userId },
@@ -256,18 +257,50 @@ export class OrdersService implements OnModuleInit {
       }
     }
 
-    // ۴) خالی‌کردن سبد کاربر
-    const cart = await manager.findOne(Cart, {
-      where: { userId: order.userId },
-    });
-    if (cart) {
-      await manager.delete(CartItem, { cartId: cart.id });
-    }
-
-    // ۵) نهایی‌کردن سفارش
+    // 3) Finalize the order (cart was already cleared at order creation)
     await manager.update(Order, order.id, {
-      status: OrderStatus.CONFIRMED,
+      status: OrderStatus.PAID,
       paidAt,
+    });
+  }
+
+  /**
+   * Cancels an unpaid order and returns its reserved stock to inventory. Used by the
+   * auto-cancel job (payment not completed within the TTL) and by admin cancellation of an
+   * unpaid order. Transactional and idempotent: it only acts while the order is still
+   * AWAITING_PAYMENT, so a duplicate run is a no-op. When no reasonId is given (the expiry
+   * job), the cancellation is attributed to the built-in "non-payment" reason.
+   */
+  async cancelUnpaidOrder(orderId: string, reasonId?: string): Promise<void> {
+    const cancellationReasonId =
+      reasonId ?? (await this.reasonsService.getNonPaymentReasonId());
+
+    await this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(Order, {
+        where: { id: orderId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!order || order.status !== OrderStatus.AWAITING_PAYMENT) return;
+
+      const items = await manager.find(OrderItem, {
+        where: { orderId: order.id },
+      });
+      // Return the reserved stock (mirror of the reservation in createFromCart).
+      for (const item of items) {
+        if (!item.productId) continue;
+        await manager.increment(
+          Product,
+          { id: item.productId },
+          "stock",
+          item.quantity,
+        );
+      }
+
+      await manager.update(Order, order.id, {
+        status: OrderStatus.CANCELLED,
+        cancellationReasonId,
+        cancelledAt: new Date(),
+      });
     });
   }
 
@@ -282,10 +315,10 @@ export class OrdersService implements OnModuleInit {
     return paginated(orders, total, page, limit);
   }
 
-  /** لیست همه‌ی سفارش‌ها (ادمین) */
+  /** List of all orders (admin) */
   async findAllOrders(page = 1, limit = 20) {
     const [orders, total] = await this.orderRepository.findAndCount({
-      relations: { items: true, user: true },
+      relations: { items: true, user: true, cancellationReason: true },
       order: { createdAt: "DESC" },
       skip: (page - 1) * limit,
       take: limit,
@@ -299,17 +332,17 @@ export class OrdersService implements OnModuleInit {
 
     const order = await this.orderRepository.findOne({
       where,
-      relations: { items: true, user: true },
+      relations: { items: true, user: true, cancellationReason: true },
     });
-    if (!order) throw new NotFoundException("Order not found");
+    if (!order) throw new NotFoundException("سفارش یافت نشد");
     await this.attachProductImages(order);
     return order;
   }
 
   /**
-   * تصویر شاخص هر محصول را (برای آیتم‌هایی که productId دارند) از جدول
-   * product_images می‌خواند و روی item.productImage می‌گذارد. آیتم‌های سفارش
-   * snapshot هستند و تصویر را ذخیره نمی‌کنند؛ این‌جا فقط برای نمایش پُر می‌شود.
+   * Reads each product's featured image (for items that have a productId) from the
+   * product_images table and sets it on item.productImage. Order items are
+   * snapshots and do not store the image; this only fills it in for display.
    */
   private async attachProductImages(order: Order): Promise<void> {
     const productIds = [
@@ -328,9 +361,12 @@ export class OrdersService implements OnModuleInit {
 
     const byProduct = new Map<string, string>();
     for (const img of images) {
-      // اولین تصویر هر محصول (شاخص یا کم‌ترین order) نگه داشته می‌شود
+      // The first image of each product (featured or lowest order) is kept
       if (!byProduct.has(img.productId)) {
-        byProduct.set(img.productId, img.thumbnailUrl ?? img.mediumUrl ?? img.url);
+        byProduct.set(
+          img.productId,
+          img.thumbnailUrl ?? img.mediumUrl ?? img.url,
+        );
       }
     }
 
@@ -342,11 +378,52 @@ export class OrdersService implements OnModuleInit {
     }
   }
 
-  async updateStatus(id: string, status: OrderStatus): Promise<Order> {
-    await this.findById(id);
-    await this.orderRepository.update(id, { status });
+  async updateStatus(
+    id: string,
+    status: OrderStatus,
+    reasonId?: string,
+  ): Promise<Order> {
+    const order = await this.findById(id);
+
+    // The payment state is owned by the gateway, not the dashboard: admins may never
+    // set an order to PAID or AWAITING_PAYMENT manually.
+    if (
+      status === OrderStatus.PAID ||
+      status === OrderStatus.AWAITING_PAYMENT
+    ) {
+      throw new BadRequestException(
+        "وضعیت پرداخت فقط توسط درگاه پرداخت تعیین می‌شود",
+      );
+    }
+    // A manual cancellation must carry a reason (admins pick one in the dashboard).
+    if (status === OrderStatus.CANCELLED && !reasonId) {
+      throw new BadRequestException("انتخاب دلیل لغو الزامی است");
+    }
+    // An unpaid order can't be advanced through the fulfillment flow; it may only be cancelled.
+    if (order.status === OrderStatus.AWAITING_PAYMENT) {
+      if (status !== OrderStatus.CANCELLED) {
+        throw new BadRequestException(
+          "این سفارش هنوز پرداخت نشده است؛ فقط قابل لغو است",
+        );
+      }
+      // Cancelling an unpaid order must return its reserved stock to inventory.
+      await this.cancelUnpaidOrder(id, reasonId);
+      const cancelled = await this.findById(id);
+      try {
+        await this.smsNotifications.sendOrderStatus(cancelled);
+      } catch {
+        /* noop */
+      }
+      return cancelled;
+    }
+
+    const patch =
+      status === OrderStatus.CANCELLED
+        ? { status, cancellationReasonId: reasonId, cancelledAt: new Date() }
+        : { status };
+    await this.orderRepository.update(id, patch);
     const updated = await this.findById(id);
-    // پیامک تغییر وضعیت — خطای آن نباید به‌روزرسانی وضعیت را بشکند
+    // Status-change SMS — its failure must not break the status update
     try {
       await this.smsNotifications.sendOrderStatus(updated);
     } catch {

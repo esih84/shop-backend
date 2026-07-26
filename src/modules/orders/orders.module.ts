@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { OrdersExpiryService } from './orders-expiry.service';
 import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { Cart } from '../cart/entities/cart.entity';
@@ -14,6 +15,7 @@ import { PointTransaction } from '../loyalty/entities/point-transaction.entity';
 import { PetsModule } from '../pets/pets.module';
 import { SmsModule } from '../sms/sms.module';
 import { CartModule } from '../cart/cart.module';
+import { CancellationReasonsModule } from '../cancellation-reasons/cancellation-reasons.module';
 
 @Module({
   imports: [
@@ -24,9 +26,10 @@ import { CartModule } from '../cart/cart.module';
     PetsModule,
     SmsModule,
     CartModule,
+    CancellationReasonsModule,
   ],
   controllers: [OrdersController],
-  providers: [OrdersService],
+  providers: [OrdersService, OrdersExpiryService],
   exports: [OrdersService],
 })
 export class OrdersModule {}

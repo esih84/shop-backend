@@ -7,10 +7,10 @@ import { SmsService } from './sms.service';
 import { SmsEvent } from './entities/sms-template.entity';
 import { SmsMessageType } from './entities/sms-message.entity';
 
-/** برچسب فارسی وضعیت سفارش برای متن پیامک. */
+/** Persian label of the order status for the SMS body. */
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
-  [OrderStatus.PENDING]: 'در انتظار پرداخت',
-  [OrderStatus.CONFIRMED]: 'تأیید شد',
+  [OrderStatus.AWAITING_PAYMENT]: 'در انتظار پرداخت',
+  [OrderStatus.PAID]: 'پرداخت‌شده',
   [OrderStatus.PROCESSING]: 'در حال آماده‌سازی',
   [OrderStatus.SHIPPED]: 'ارسال شد',
   [OrderStatus.DELIVERED]: 'تحویل شد',
@@ -19,8 +19,8 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 /**
- * تریگرهای پیامک تراکنشی. همه‌ی متدها امن‌اند و در صورت نبود قالب فعال فقط
- * برمی‌گردند (بدون خطا) تا جریان اصلی سفارش/پرداخت را نشکنند.
+ * Transactional SMS triggers. All methods are safe and, if no active template exists, simply
+ * return (without error) so they do not break the main order/payment flow.
  */
 @Injectable()
 export class SmsNotificationsService {
@@ -46,7 +46,7 @@ export class SmsNotificationsService {
     return Number(amount).toLocaleString('fa-IR');
   }
 
-  /** پیامک تأیید خرید پس از پرداخت موفق. */
+  /** Purchase-confirmation SMS after a successful payment. */
   async sendPurchaseConfirmation(orderId: string): Promise<void> {
     const template = await this.smsService.findActiveTemplate(
       SmsEvent.PURCHASE_PAID,
@@ -75,7 +75,7 @@ export class SmsNotificationsService {
     });
   }
 
-  /** پیامک پس از تغییر وضعیت سفارش. order باید با رابطه‌ی user لود شده باشد. */
+  /** SMS after an order status change. order must be loaded with the user relation. */
   async sendOrderStatus(order: Order): Promise<void> {
     const template = await this.smsService.findActiveTemplate(
       SmsEvent.ORDER_STATUS,

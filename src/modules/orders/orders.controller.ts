@@ -4,7 +4,7 @@ import { OrdersService } from './orders.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles, Role } from '../../common/decorators/roles.decorator';
 import { User } from '../users/entities/user.entity';
-import { OrderStatus } from './entities/order.entity';
+import { UpdateOrderStatusDto } from './dto/order.dto';
 
 @ApiTags('orders')
 @ApiBearerAuth('access-token')
@@ -12,8 +12,8 @@ import { OrderStatus } from './entities/order.entity';
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
-  // ثبت سفارش دیگر endpoint مستقلی ندارد؛ ساخت سفارش از سبد فقط از مسیر چک‌اوت
-  // پرداخت انجام می‌شود (POST /payments) تا سفارش و پرداخت یک واحد باشند.
+  // Order placement no longer has a standalone endpoint; building an order from the cart happens only
+  // via the checkout payment flow (POST /payments) so order and payment are a single unit.
 
   @Get()
   @ApiOperation({ summary: 'Get user orders' })
@@ -63,7 +63,11 @@ export class OrdersController {
   @Put(':id/status')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Update order status (admin)' })
-  updateStatus(@Param('id') id: string, @Body('status') status: OrderStatus) {
-    return this.ordersService.updateStatus(id, status);
+  updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderStatusDto) {
+    return this.ordersService.updateStatus(
+      id,
+      dto.status,
+      dto.cancellationReasonId,
+    );
   }
 }

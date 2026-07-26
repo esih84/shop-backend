@@ -11,10 +11,11 @@ import {
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
 import { OrderItem } from './order-item.entity';
+import { CancellationReason } from '../../cancellation-reasons/entities/cancellation-reason.entity';
 
 export enum OrderStatus {
-  PENDING = 'pending',
-  CONFIRMED = 'confirmed',
+  AWAITING_PAYMENT = 'awaiting_payment',
+  PAID = 'paid',
   PROCESSING = 'processing',
   SHIPPED = 'shipped',
   DELIVERED = 'delivered',
@@ -22,7 +23,7 @@ export enum OrderStatus {
   REFUNDED = 'refunded',
 }
 
-/** روش‌های حمل‌ونقل. افزودن روش جدید = یک خط اینجا + یک آیتم در SHIPPING_METHODS فرانت. */
+/** Shipping methods. Adding a new method = one line here + one item in the frontend's SHIPPING_METHODS. */
 export enum ShippingMethod {
   TIPAX = 'tipax',
   POST = 'post',
@@ -82,7 +83,7 @@ export class Order {
   @Column({
     type: 'enum',
     enum: OrderStatus,
-    default: OrderStatus.PENDING,
+    default: OrderStatus.AWAITING_PAYMENT,
   })
   status: OrderStatus;
 
@@ -97,9 +98,20 @@ export class Order {
   })
   shippingMethod?: ShippingMethod;
 
-  /** زمان پرداخت موفق (برای گزارش recency/monetary و دوره‌ی بازگشت خرید). */
+  /** Successful payment time (for recency/monetary reporting and the repurchase window). */
   @Column({ name: 'paid_at', type: 'timestamptz', nullable: true })
   paidAt?: Date;
+
+  /** Why the order was cancelled (set on both auto and manual cancellation). */
+  @Column({ name: 'cancellation_reason_id', nullable: true })
+  cancellationReasonId?: string;
+
+  @ManyToOne(() => CancellationReason, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'cancellation_reason_id' })
+  cancellationReason?: CancellationReason;
+
+  @Column({ name: 'cancelled_at', type: 'timestamptz', nullable: true })
+  cancelledAt?: Date;
 
   @Index()
   @CreateDateColumn({ name: 'created_at' })

@@ -14,8 +14,8 @@ export class PaymentController {
   constructor(private readonly paymentService: PaymentService) {}
 
   /**
-   * چک‌اوت یک‌مرحله‌ای: در یک درخواست سفارش را از روی سبد می‌سازد، تراکنش پرداخت
-   * را ایجاد می‌کند و آدرس درگاه را برمی‌گرداند.
+   * One-step checkout: in a single request it builds the order from the cart, creates the payment
+   * transaction, and returns the gateway URL.
    */
   @Post()
   @ApiOperation({ summary: "Create order from cart and start payment" })
@@ -23,7 +23,7 @@ export class PaymentController {
     return this.paymentService.checkout(user, dto);
   }
 
-  /** تلاش مجدد پرداخت برای یک سفارشِ موجودِ در انتظار پرداخت. */
+  /** Retry payment for an existing order awaiting payment. */
   @Post("retry")
   @ApiOperation({ summary: "Start a new payment for an existing pending order" })
   retry(@CurrentUser() user: User, @Body() dto: CreatePaymentDto) {
@@ -31,8 +31,8 @@ export class PaymentController {
   }
 
   /**
-   * callback زرین‌پال: مرورگر کاربر بدون کوکی احراز هویت به اینجا برمی‌گردد،
-   * پس باید @Public باشد. پس از تأیید، کاربر به صفحه‌ی نتیجه‌ی فروشگاه redirect می‌شود.
+   * Zarinpal callback: the user's browser returns here without an auth cookie,
+   * so it must be @Public. After verification, the user is redirected to the storefront result page.
    */
   @Public()
   @Get("verify")

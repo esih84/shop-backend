@@ -27,9 +27,9 @@ export class PaymentService {
   ) {}
 
   /**
-   * چک‌اوت یک‌مرحله‌ای (مثل اسنپ‌فود): از روی سبد کاربر سفارش PENDING می‌سازد،
-   * سپس تراکنش پرداخت را ساخته و آدرس درگاه را برمی‌گرداند — همه در یک درخواست.
-   * مصرف منابع (موجودی/کوپن/امتیاز/سبد) هنگام تأیید موفق پرداخت انجام می‌شود، نه اینجا.
+   * One-step checkout (like Snappfood): creates a PENDING order from the user's cart,
+   * then creates the payment transaction and returns the gateway URL — all in one request.
+   * Resource consumption (stock/coupon/points/cart) happens on successful payment confirmation, not here.
    */
   async checkout(
     user: User,
@@ -40,21 +40,21 @@ export class PaymentService {
   }
 
   /**
-   * پرداخت مجدد یک سفارشِ موجودِ PENDING (برای دکمه‌ی «تلاش مجدد پرداخت»).
-   * سفارش تازه‌ای ساخته نمی‌شود؛ فقط برای همان سفارش تراکنش جدید می‌سازد.
+   * Re-payment of an existing PENDING order (for the "retry payment" button).
+   * No new order is created; it only creates a new transaction for the same order.
    */
   async createForOrder(
     user: User,
     orderId: string,
   ): Promise<{ gatewayUrl: string; authority: string; orderId: string }> {
     const order = await this.ordersService.findById(orderId, user.id);
-    if (order.status !== OrderStatus.PENDING) {
+    if (order.status !== OrderStatus.AWAITING_PAYMENT) {
       throw new BadRequestException("این سفارش قابل پرداخت نیست");
     }
     return this.startPayment(user, order);
   }
 
-  /** ساخت رکورد پرداخت برای یک سفارش و گرفتن آدرس درگاه زرین‌پال. */
+  /** Create a payment record for an order and get the Zarinpal gateway URL. */
   private async startPayment(
     user: User,
     order: Order,
@@ -89,8 +89,8 @@ export class PaymentService {
   }
 
   /**
-   * تأیید بازگشت از درگاه. آدرس بازگشت به فروشگاه را برمی‌گرداند تا کنترلر
-   * کاربر را redirect کند.
+   * Verify the return from the gateway. Returns the storefront return URL so the controller
+   * can redirect the user.
    */
   async verify(authority: string, status: string): Promise<string> {
     const frontendUrl = this.config.get<string>("app.frontendUrl");
@@ -108,7 +108,7 @@ export class PaymentService {
     const successUrl = (refId?: string) =>
       `${frontendUrl}/payment/callback?status=success&orderId=${orderId}&refId=${refId ?? ""}`;
 
-    // پرداختِ قبلاً موفق → همان نتیجه
+    // Already-successful payment → same result
     if (payment.status === PaymentStatus.PAID) {
       return successUrl(payment.refId);
     }
@@ -132,8 +132,8 @@ export class PaymentService {
       return failUrl;
     }
 
-    // مصرف منابع (موجودی/کوپن/امتیاز/سبد) + CONFIRMED شدن سفارش + PAID شدن پرداخت،
-    // همه در یک تراکنش اتمیک. اگر موجودی لحظه‌ی پرداخت کافی نباشد کل تراکنش rollback می‌شود.
+    // Resource consumption (stock/coupon/points/cart) + order becoming CONFIRMED + payment becoming PAID,
+    // all in one atomic transaction. If stock at payment time is insufficient, the whole transaction is rolled back.
     const paidAt = new Date();
     let confirmed: boolean;
     try {
@@ -142,8 +142,8 @@ export class PaymentService {
           where: { id: orderId },
           lock: { mode: "pessimistic_write" },
         });
-        // idempotency: اگر سفارش دیگر PENDING نباشد (مثلاً callback تکراری) دوباره مصرف نمی‌کنیم.
-        if (!order || order.status !== OrderStatus.PENDING) {
+        // idempotency: if the order is no longer PENDING (e.g. a duplicate callback) we do not consume again.
+        if (!order || order.status !== OrderStatus.AWAITING_PAYMENT) {
           return false;
         }
         await this.ordersService.confirmPaidOrder(manager, order, paidAt);
@@ -154,8 +154,8 @@ export class PaymentService {
         return true;
       });
     } catch (err) {
-      // پرداخت در درگاه موفق بوده ولی تأیید سفارش شکست خورد (مثلاً اتمام موجودی لحظه‌ی پرداخت).
-      // کل تراکنش rollback شده و داده نیم‌بند نمانده؛ اما پول گرفته شده و نیاز به بازگشت‌وجه دستی است.
+      // The gateway payment succeeded but order confirmation failed (e.g. stock ran out at payment time).
+      // The whole transaction was rolled back and no half-written data remains; but money was taken and a manual refund is required.
       this.logger.error(
         `تأیید سفارش ${orderId} پس از پرداخت موفق ${payment.id} شکست خورد — نیازمند بازگشت‌وجه دستی`,
         err instanceof Error ? err.stack : String(err),
@@ -164,8 +164,8 @@ export class PaymentService {
     }
 
     if (!confirmed) {
-      // سفارش دیگر PENDING نبود. اگر پرداخت قبلاً PAID شده (callback موازی/تکراری) نتیجه موفق است؛
-      // در غیر این صورت پول در درگاه گرفته شده ولی سفارش قابل‌تأیید نیست و نیازمند بازگشت‌وجه دستی است.
+      // The order was no longer PENDING. If the payment was already PAID (parallel/duplicate callback) the result is success;
+      // otherwise money was taken at the gateway but the order cannot be confirmed and needs a manual refund.
       const fresh = await this.paymentRepo.findOne({
         where: { id: payment.id },
       });
@@ -178,21 +178,14 @@ export class PaymentService {
       return failUrl;
     }
 
-    // به‌روزرسانی RFM و ارسال پیامک تأیید خرید — هیچ‌کدام نباید جریان پرداخت را بشکند
-    try {
-      await this.crmService.recordPurchase(
-        payment.userId,
-        Number(payment.amount),
-        paidAt,
-      );
-    } catch {
-      /* noop */
-    }
-    try {
-      await this.smsNotifications.sendPurchaseConfirmation(orderId);
-    } catch {
-      /* noop */
-    }
+    // Best-effort side effects (RFM update + purchase SMS) must not delay the user's redirect,
+    // so they are fire-and-forget: kicked off in the background and never awaited.
+    void this.crmService
+      .recordPurchase(payment.userId, Number(payment.amount), paidAt)
+      .catch((e) => this.logger.warn(`recordPurchase failed: ${e}`));
+    void this.smsNotifications
+      .sendPurchaseConfirmation(orderId)
+      .catch((e) => this.logger.warn(`purchase SMS failed: ${e}`));
 
     return successUrl(result.refId);
   }

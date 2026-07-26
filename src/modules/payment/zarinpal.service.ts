@@ -12,8 +12,8 @@ interface ZarinpalVerifyResponse {
 }
 
 /**
- * ارتباط با REST API زرین‌پال (sandbox) با fetch بومی — مطابق الگوی SmsService.
- * مبلغ در ورودی به «تومان» است و هنگام ارسال به ریال تبدیل می‌شود.
+ * Communicates with the Zarinpal REST API (sandbox) using native fetch — following the SmsService pattern.
+ * The input amount is in "Toman" and is converted to Rial when sent.
  */
 @Injectable()
 export class ZarinpalService {
@@ -37,7 +37,7 @@ export class ZarinpalService {
 
     const body = {
       merchant_id: this.merchantId,
-      amount: Math.round(params.amount * 10), // تومان → ریال
+      amount: Math.round(params.amount * 10), // Toman → Rial
       description: params.description,
       callback_url: params.callbackUrl,
       metadata: { mobile: params.mobile ?? "", email: params.email ?? "" },
@@ -82,7 +82,7 @@ export class ZarinpalService {
 
     const body = {
       merchant_id: this.merchantId,
-      amount: Math.round(params.amount * 10), // تومان → ریال
+      amount: Math.round(params.amount * 10), // Toman → Rial
       authority: params.authority,
     };
 
@@ -103,7 +103,7 @@ export class ZarinpalService {
 
     const json = (await res.json().catch(() => ({}))) as ZarinpalVerifyResponse;
     const code = json.data?.code;
-    // 100 = موفق، 101 = قبلاً تأیید شده
+    // 100 = success, 101 = already verified
     const ok = code === 100 || code === 101;
     const refId = json.data?.ref_id != null ? String(json.data.ref_id) : undefined;
     return { ok, refId, code };

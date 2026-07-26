@@ -33,12 +33,26 @@ export class OrderItem {
   @Column({ name: 'unit_price', type: 'decimal', precision: 12, scale: 2 })
   unitPrice: number;
 
+  /**
+   * Unit base price (without product discount) at the moment of order placement — snapshotted so
+   * the order detail can show the previous price struck through. If there is no discount
+   * it equals unitPrice. Nullable for old orders.
+   */
+  @Column({
+    name: 'original_unit_price',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+  })
+  originalUnitPrice?: number;
+
   @Column({ name: 'total_price', type: 'decimal', precision: 12, scale: 2 })
   totalPrice: number;
 
   /**
-   * تصویر شاخص محصول — ستون دیتابیس نیست؛ فقط هنگام خواندن جزئیات سفارش
-   * (findById) از جدول product_images پُر و در پاسخ JSON برگردانده می‌شود.
+   * Product's featured image — not a database column; only when reading order details
+   * (findById) it is filled from the product_images table and returned in the JSON response.
    */
   productImage?: string;
 }
