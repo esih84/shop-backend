@@ -5,13 +5,7 @@ import { User } from '../users/entities/user.entity';
 import { Pet } from '../pets/entities/pet.entity';
 import { paginated } from '../../common/dto/paginated-result';
 import { CustomerFilterDto } from './dto/customer-filter.dto';
-import { RfmSettingsService } from './rfm-settings.service';
-import {
-  computeSegment,
-  SEGMENTS,
-  SEGMENT_CASE_SQL,
-  segmentCaseParams,
-} from './rfm';
+import { RfmSegmentsService } from './rfm-segments.service';
 
 export interface RecipientUser {
   id: string;
@@ -29,13 +23,17 @@ export class CrmService {
     @InjectRepository(Pet)
     private readonly petRepo: Repository<Pet>,
     private readonly dataSource: DataSource,
-    private readonly settingsService: RfmSettingsService,
+    private readonly segmentsService: RfmSegmentsService,
   ) {}
 
   /**
    * Record a successful purchase on the user's profile (raw Recency/Frequency/Monetary).
-   * Called from payment.verify after a successful payment. The rule-based segment is also
-   * updated immediately.
+   * Called from payment.verify after a successful payment.
+   *
+   * The segment is deliberately NOT updated here. Segments are now defined as ranges over
+   * the R/F/M quintile scores, and a quintile is a customer's rank within the whole customer
+   * base — it cannot be derived from one customer's own numbers. recomputeAll() is the single
+   * writer of rfm_segment; this method only refreshes the raw inputs it scores.
    */
   async recordPurchase(
     userId: string,
@@ -49,15 +47,6 @@ export class CrmService {
     user.lastOrderAmount = Number(amount);
     user.lastPurchaseAt = when;
     if (!user.firstPurchaseAt) user.firstPurchaseAt = when;
-    user.rfmSegment = computeSegment(
-      {
-        orderCount: user.orderCount,
-        totalSpent: user.totalSpent,
-        lastPurchaseAt: user.lastPurchaseAt,
-      },
-      when,
-      await this.settingsService.getThresholds(),
-    );
     await this.userRepo.save(user);
   }
 
@@ -82,6 +71,19 @@ export class CrmService {
         "(u.lastPurchaseAt IS NULL OR u.lastPurchaseAt < NOW() - (:od || ' days')::interval)",
         { od: filter.lastPurchaseOlderThanDays },
       );
+    // RFM score filters. `u.rfmR >= :x` is already NULL-safe in SQL — an unscored customer
+    // yields NULL, which is not true, so they drop out. That is the wanted behaviour: a
+    // customer who never bought has no score to compare against.
+    const scoreColumns = { R: 'u.rfmR', F: 'u.rfmF', M: 'u.rfmM' } as const;
+    for (const [dim, column] of Object.entries(scoreColumns)) {
+      const min = filter[`min${dim}` as 'minR' | 'minF' | 'minM'];
+      const max = filter[`max${dim}` as 'maxR' | 'maxF' | 'maxM'];
+      if (min !== undefined)
+        qb.andWhere(`${column} >= :min${dim}`, { [`min${dim}`]: min });
+      if (max !== undefined)
+        qb.andWhere(`${column} <= :max${dim}`, { [`max${dim}`]: max });
+    }
+
     if (filter.petType)
       qb.andWhere(
         'EXISTS (SELECT 1 FROM pets p WHERE p.user_id = u.id AND p.type = :pt)',
@@ -107,18 +109,27 @@ export class CrmService {
     return paginated(items, total, page, limit);
   }
 
-  /** Number of customers in each segment (for the dashboard overview). */
+  /**
+   * Number of customers in each segment (for the dashboard overview). Every defined segment
+   * appears even at zero, so an empty one is visibly empty rather than missing.
+   *
+   * Customers matching no rule are counted under `unclassified`. That bucket is surfaced on
+   * purpose: it is the only signal that the operator's rules leave part of the customer base
+   * uncovered.
+   */
   async getSegmentCounts(): Promise<Record<string, number>> {
+    const segments = await this.segmentsService.findAll();
     const rows = await this.userRepo
       .createQueryBuilder('u')
       .select('u.rfmSegment', 'segment')
       .addSelect('COUNT(*)', 'count')
       .groupBy('u.rfmSegment')
       .getRawMany<{ segment: string | null; count: string }>();
-    const result: Record<string, number> = {};
-    for (const seg of SEGMENTS) result[seg] = 0;
+
+    const result: Record<string, number> = { unclassified: 0 };
+    for (const seg of segments) result[seg.key] = 0;
     for (const r of rows) {
-      const key = r.segment ?? 'prospect';
+      const key = r.segment ?? 'unclassified';
       result[key] = (result[key] ?? 0) + Number(r.count);
     }
     return result;
@@ -158,63 +169,91 @@ export class CrmService {
    * nightly job (CrmRecomputeService) and the panel's "recompute" button both land here.
    *
    * Done entirely in SQL — two statements, no row ever loaded into Node. The quantiles come
-   * from `ntile(5)` over the whole buyer population and the label from SEGMENT_CASE_SQL,
-   * the SQL twin of computeSegment().
+   * from `ntile(5)` over the whole buyer population, and the label from a LATERAL lookup
+   * against the rfm_segments table: each buyer takes the first active segment whose bounds
+   * they satisfy, in priority order. Segments are data, so adding a level needs no code.
+   *
+   * A buyer matching no segment keeps a NULL label (hence LEFT JOIN, not JOIN) and shows up
+   * as "unclassified" in the counts — a gap in the operator's rules stays visible instead of
+   * being quietly folded into some default.
    *
    * The `IS DISTINCT FROM` guard is what keeps the job cheap on a database that has already
    * been segmented: on a typical night only the handful of customers who actually crossed a
-   * threshold get written, so Postgres produces almost no dead tuples, WAL, or index churn
+   * boundary get written, so Postgres produces almost no dead tuples, WAL, or index churn
    * even though every buyer is scored. `updated` therefore counts rows that *changed*, not
    * rows that were examined.
    */
   async recomputeAll(): Promise<{ updated: number }> {
-    const thresholds = await this.settingsService.getThresholds();
-
-    const buyerRows = (await this.dataSource.query(
-      `
+    const buyerRows = (await this.dataSource.query(`
       WITH scored AS (
         SELECT
-          u.id,
+          u.id, u.total_spent, u.order_count, u.last_purchase_at,
           ntile(5) OVER (ORDER BY u.last_purchase_at ASC NULLS FIRST, u.id) AS r,
           ntile(5) OVER (ORDER BY u.order_count ASC, u.id)                  AS f,
-          ntile(5) OVER (ORDER BY u.total_spent ASC, u.id)                  AS m,
-          ${SEGMENT_CASE_SQL} AS segment
+          ntile(5) OVER (ORDER BY u.total_spent ASC, u.id)                  AS m
         FROM users u
         WHERE u.order_count > 0
+      ), matched AS (
+        SELECT s.id, s.r, s.f, s.m, g.key AS segment
+        FROM scored s
+        LEFT JOIN LATERAL (
+          SELECT g.key
+          FROM rfm_segments g
+          WHERE g.is_active AND g.system_role IS NULL
+            AND (g.min_r IS NULL OR s.r >= g.min_r)
+            AND (g.max_r IS NULL OR s.r <= g.max_r)
+            AND (g.min_f IS NULL OR s.f >= g.min_f)
+            AND (g.max_f IS NULL OR s.f <= g.max_f)
+            AND (g.min_m IS NULL OR s.m >= g.min_m)
+            AND (g.max_m IS NULL OR s.m <= g.max_m)
+            AND (g.min_spent  IS NULL OR s.total_spent >= g.min_spent)
+            AND (g.min_orders IS NULL OR s.order_count >= g.min_orders)
+            AND (g.max_days_since_purchase IS NULL
+                 OR FLOOR(EXTRACT(EPOCH FROM (NOW() - s.last_purchase_at)) / 86400)
+                    <= g.max_days_since_purchase)
+          -- key breaks ties between equal priorities; without it the winner among them would
+          -- vary between runs and the guard below would rewrite rows that did not change.
+          ORDER BY g.priority ASC, g.key ASC
+          LIMIT 1
+        ) g ON true
       ), updated AS (
         UPDATE users u
-        SET rfm_r = s.r::smallint,
-            rfm_f = s.f::smallint,
-            rfm_m = s.m::smallint,
-            rfm_segment = s.segment
-        FROM scored s
-        WHERE u.id = s.id
-          AND (u.rfm_r       IS DISTINCT FROM s.r::smallint
-            OR u.rfm_f       IS DISTINCT FROM s.f::smallint
-            OR u.rfm_m       IS DISTINCT FROM s.m::smallint
-            OR u.rfm_segment IS DISTINCT FROM s.segment)
-        RETURNING 1
-      )
-      SELECT COUNT(*)::int AS updated FROM updated
-      `,
-      segmentCaseParams(thresholds),
-    )) as Array<{ updated: number }>;
-
-    // Registered users who never bought → prospect, with no quantile scores to speak of.
-    const prospectRows = (await this.dataSource.query(`
-      WITH updated AS (
-        UPDATE users
-        SET rfm_segment = 'prospect', rfm_r = NULL, rfm_f = NULL, rfm_m = NULL
-        WHERE (order_count = 0 OR order_count IS NULL)
-          AND (rfm_segment IS DISTINCT FROM 'prospect'
-            OR rfm_r IS NOT NULL OR rfm_f IS NOT NULL OR rfm_m IS NOT NULL)
+        SET rfm_r = m.r::smallint,
+            rfm_f = m.f::smallint,
+            rfm_m = m.m::smallint,
+            rfm_segment = m.segment
+        FROM matched m
+        WHERE u.id = m.id
+          AND (u.rfm_r       IS DISTINCT FROM m.r::smallint
+            OR u.rfm_f       IS DISTINCT FROM m.f::smallint
+            OR u.rfm_m       IS DISTINCT FROM m.m::smallint
+            OR u.rfm_segment IS DISTINCT FROM m.segment)
         RETURNING 1
       )
       SELECT COUNT(*)::int AS updated FROM updated
     `)) as Array<{ updated: number }>;
 
+    // Registered users who never bought. No purchases means no rank, so no range rule could
+    // match them; they get the segment flagged `no_purchase` handed to them directly.
+    const noPurchaseKey = await this.segmentsService.getNoPurchaseKey();
+    const nonBuyerRows = (await this.dataSource.query(
+      `
+      WITH updated AS (
+        UPDATE users
+        SET rfm_segment = $1, rfm_r = NULL, rfm_f = NULL, rfm_m = NULL
+        WHERE (order_count = 0 OR order_count IS NULL)
+          AND (rfm_segment IS DISTINCT FROM $1::varchar
+            OR rfm_r IS NOT NULL OR rfm_f IS NOT NULL OR rfm_m IS NOT NULL)
+        RETURNING 1
+      )
+      SELECT COUNT(*)::int AS updated FROM updated
+      `,
+      [noPurchaseKey],
+    )) as Array<{ updated: number }>;
+
     return {
-      updated: Number(buyerRows[0]?.updated ?? 0) + Number(prospectRows[0]?.updated ?? 0),
+      updated:
+        Number(buyerRows[0]?.updated ?? 0) + Number(nonBuyerRows[0]?.updated ?? 0),
     };
   }
 }

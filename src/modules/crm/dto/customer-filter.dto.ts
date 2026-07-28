@@ -1,16 +1,17 @@
-import { IsOptional, IsString, IsNumber, IsIn } from 'class-validator';
+import { IsOptional, IsString, IsNumber, IsInt, IsIn, Min, Max } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { toNumber } from '../../../common/transforms';
-import { SEGMENTS } from '../rfm';
 
 /**
  * Filter customers by RFM fields. Used both for the dashboard customer list and for
  * targeting recipients of a promotional campaign.
  */
 export class CustomerFilterDto {
-  @ApiPropertyOptional({ enum: SEGMENTS, description: 'برچسب سگمنت' })
-  @IsOptional() @IsString() @IsIn(SEGMENTS as unknown as string[]) segment?: string;
+  // Not validated against a fixed list any more: segments are rows in rfm_segments, so the
+  // valid keys are not known at compile time. An unknown key simply matches nobody.
+  @ApiPropertyOptional({ description: 'کلید سطح مشتری' })
+  @IsOptional() @IsString() segment?: string;
 
   @ApiPropertyOptional({ description: 'حداقل مبلغ کل خرید' })
   @IsOptional() @Transform(toNumber) @IsNumber() minSpent?: number;
@@ -26,6 +27,29 @@ export class CustomerFilterDto {
 
   @ApiPropertyOptional({ description: 'آخرین خرید قدیمی‌تر از N روز' })
   @IsOptional() @Transform(toNumber) @IsNumber() lastPurchaseOlderThanDays?: number;
+
+  // ---- RFM quantile scores (1..5, filled by the batch recomputation) ----
+  // Each dimension takes a min/max pair so both an exact score (min = max) and the ranges
+  // that matter for campaigns ("R ≤ 2 and M ≥ 4" = high spenders who are slipping away) can
+  // be expressed. Customers with no score yet (never bought) never match these filters.
+
+  @ApiPropertyOptional({ description: 'حداقل امتیاز تازگی خرید (R) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) minR?: number;
+
+  @ApiPropertyOptional({ description: 'حداکثر امتیاز تازگی خرید (R) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) maxR?: number;
+
+  @ApiPropertyOptional({ description: 'حداقل امتیاز تعداد خرید (F) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) minF?: number;
+
+  @ApiPropertyOptional({ description: 'حداکثر امتیاز تعداد خرید (F) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) maxF?: number;
+
+  @ApiPropertyOptional({ description: 'حداقل امتیاز مبلغ خرید (M) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) minM?: number;
+
+  @ApiPropertyOptional({ description: 'حداکثر امتیاز مبلغ خرید (M) — بین ۱ تا ۵' })
+  @IsOptional() @Transform(toNumber) @IsInt() @Min(1) @Max(5) maxM?: number;
 
   @ApiPropertyOptional({ description: 'نوع حیوان خانگی (dog/cat/bird/other)' })
   @IsOptional() @IsString() petType?: string;
