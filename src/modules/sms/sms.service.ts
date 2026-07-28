@@ -43,6 +43,18 @@ export interface LookupTokens {
   token20?: string;
 }
 
+/**
+ * Node's fetch (undici) throws a generic "fetch failed" and hides the real reason
+ * in `err.cause` (e.g. ETIMEDOUT/ENOTFOUND/ECONNREFUSED, or a TLS error). Surface
+ * it so a network failure is distinguishable from a Kavenegar API rejection.
+ */
+function describeFetchError(err: unknown): string {
+  const e = err as { message?: string; cause?: { code?: string; message?: string } };
+  const cause = e?.cause;
+  const detail = cause?.code ?? cause?.message;
+  return detail ? `${e.message} (${detail})` : (e?.message ?? String(err));
+}
+
 export interface SendOptions {
   userId?: string;
   templateId?: string;
@@ -89,7 +101,9 @@ export class SmsService {
       return;
     }
     if (!result.ok) {
-      this.logger.error(`Kavenegar lookup failed for ${phone}: ${result.error}`);
+      this.logger.error(
+        `Kavenegar lookup failed for ${phone}: ${result.error}`,
+      );
       throw new Error("ارسال پیامک تأیید ناموفق بود");
     }
     this.logger.log(
@@ -123,7 +137,10 @@ export class SmsService {
     }
 
     try {
-      const response = await fetch(url, { method: "GET" });
+      const response = await fetch(url, {
+        method: "GET",
+        signal: AbortSignal.timeout(15000),
+      });
       const body = (await response
         .json()
         .catch(() => ({}))) as KavenegarLookupResponse;
@@ -139,7 +156,7 @@ export class SmsService {
         providerMessageId: String(body?.entries?.[0]?.messageid ?? ""),
       };
     } catch (err) {
-      return { ok: false, error: (err as Error).message };
+      return { ok: false, error: describeFetchError(err) };
     }
   }
 
@@ -202,7 +219,10 @@ export class SmsService {
     for (const [slot, field] of Object.entries(tokenMap)) {
       if (!field) continue;
       const allowSpaces = slot === "token10" || slot === "token20";
-      const value = this.sanitizeToken(resolve(field as TokenField), allowSpaces);
+      const value = this.sanitizeToken(
+        resolve(field as TokenField),
+        allowSpaces,
+      );
       if (value) out[slot as keyof LookupTokens] = value;
     }
     return out;
@@ -230,7 +250,10 @@ export class SmsService {
       `&message=${encodeURIComponent(message)}`;
 
     try {
-      const response = await fetch(url, { method: "GET" });
+      const response = await fetch(url, {
+        method: "GET",
+        signal: AbortSignal.timeout(15000),
+      });
       const body = (await response
         .json()
         .catch(() => ({}))) as KavenegarLookupResponse;
@@ -246,7 +269,7 @@ export class SmsService {
         providerMessageId: String(body?.entries?.[0]?.messageid ?? ""),
       };
     } catch (err) {
-      return { ok: false, error: (err as Error).message };
+      return { ok: false, error: describeFetchError(err) };
     }
   }
 
