@@ -18,17 +18,43 @@ export enum SmsEvent {
   PROMOTIONAL = 'promotional',
 }
 
+/** Order/user field that can be mapped onto a Kavenegar Lookup token slot. */
+export enum TokenField {
+  FIRST_NAME = 'firstName',
+  FULL_NAME = 'fullName',
+  PET_NAME = 'petName',
+  ORDER_NUMBER = 'orderNumber',
+  AMOUNT = 'amount',
+  STATUS_LABEL = 'statusLabel',
+}
+
+/** Which field feeds each Kavenegar Lookup token slot (empty slots are not sent). */
+export interface TokenMap {
+  token?: TokenField;
+  token2?: TokenField;
+  token3?: TokenField;
+  token10?: TokenField;
+  token20?: TokenField;
+}
+
 @Entity('sms_templates')
 export class SmsTemplate {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column()
-  name: string;
+  @Column({ nullable: true })
+  name?: string;
 
-  /** SMS body with placeholders: {name} {pet} {orderNumber} {status} {amount} */
-  @Column({ type: 'text' })
-  body: string;
+  /**
+   * Legacy free-text body (still used by promotional templates and for the log preview).
+   * Transactional templates now send via Kavenegar Lookup and use `tokenMap` instead.
+   */
+  @Column({ type: 'text', nullable: true })
+  body?: string;
+
+  /** For Lookup templates: which order/user field feeds each token slot. */
+  @Column({ name: 'token_map', type: 'jsonb', nullable: true })
+  tokenMap?: TokenMap;
 
   @Index()
   @Column({ type: 'enum', enum: SmsEvent })

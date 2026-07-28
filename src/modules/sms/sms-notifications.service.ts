@@ -3,8 +3,17 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Order, OrderStatus } from '../orders/entities/order.entity';
 import { Pet } from '../pets/entities/pet.entity';
-import { SmsService } from './sms.service';
-import { SmsEvent } from './entities/sms-template.entity';
+import { User } from '../users/entities/user.entity';
+import {
+  LookupTokens,
+  PURCHASE_PAID_TEMPLATE,
+  SmsService,
+} from './sms.service';
+import {
+  SmsEvent,
+  SmsTemplate,
+  TokenField,
+} from './entities/sms-template.entity';
 import { SmsMessageType } from './entities/sms-message.entity';
 
 /** Persian label of the order status for the SMS body. */
@@ -46,6 +55,61 @@ export class SmsNotificationsService {
     return Number(amount).toLocaleString('fa-IR');
   }
 
+  /** Resolve a mapped token field to its raw value for a given order/user/pet. */
+  private resolveField(
+    field: TokenField,
+    ctx: { order: Order; user: User; petName?: string },
+  ): string {
+    switch (field) {
+      case TokenField.FIRST_NAME:
+        return ctx.user.firstName ?? '';
+      case TokenField.FULL_NAME:
+        return [ctx.user.firstName, ctx.user.lastName]
+          .filter(Boolean)
+          .join(' ');
+      case TokenField.PET_NAME:
+        return ctx.petName ?? '';
+      case TokenField.ORDER_NUMBER:
+        return ctx.order.orderNumber ?? '';
+      case TokenField.AMOUNT:
+        return this.smsService.formatAmountToken(Number(ctx.order.finalAmount));
+      case TokenField.STATUS_LABEL:
+        return ORDER_STATUS_LABELS[ctx.order.status] ?? '';
+      default:
+        return '';
+    }
+  }
+
+  /** Build Lookup tokens from the template's configurable field→slot map. */
+  private buildOrderTokens(
+    template: SmsTemplate,
+    order: Order,
+    user: User,
+    petName?: string,
+  ): LookupTokens {
+    return this.smsService.buildTokensFromMap(template.tokenMap, (field) =>
+      this.resolveField(field, { order, user, petName }),
+    );
+  }
+
+  /** Readable text stored in the message log (Kavenegar holds the real body). */
+  private logBodyFor(
+    template: SmsTemplate,
+    order: Order,
+    petName?: string,
+  ): string {
+    if (template.body) {
+      return this.smsService.renderTemplate(template.body, {
+        name: order.user?.firstName ?? '',
+        pet: petName ?? '',
+        orderNumber: order.orderNumber ?? '',
+        status: ORDER_STATUS_LABELS[order.status] ?? '',
+        amount: this.formatAmount(Number(order.finalAmount)),
+      });
+    }
+    return `${ORDER_STATUS_LABELS[order.status] ?? ''} — سفارش ${order.orderNumber ?? ''}`.trim();
+  }
+
   /** Purchase-confirmation SMS after a successful payment. */
   async sendPurchaseConfirmation(orderId: string): Promise<void> {
     const template = await this.smsService.findActiveTemplate(
@@ -60,19 +124,17 @@ export class SmsNotificationsService {
     if (!order?.user?.phone) return;
 
     const petName = await this.firstPetName(order.userId);
-    const message = this.smsService.renderTemplate(template.body, {
-      name: order.user.firstName ?? '',
-      pet: petName ?? '',
-      orderNumber: order.orderNumber ?? '',
-      status: ORDER_STATUS_LABELS[order.status] ?? '',
-      amount: this.formatAmount(Number(order.finalAmount)),
-    });
-
-    await this.smsService.sendMessage(order.user.phone, message, {
-      userId: order.userId,
-      templateId: template.id,
-      type: SmsMessageType.TRANSACTIONAL,
-    });
+    await this.smsService.sendTemplatedMessage(
+      order.user.phone,
+      PURCHASE_PAID_TEMPLATE,
+      this.buildOrderTokens(template, order, order.user, petName),
+      {
+        userId: order.userId,
+        templateId: template.id,
+        type: SmsMessageType.TRANSACTIONAL,
+        logBody: this.logBodyFor(template, order, petName),
+      },
+    );
   }
 
   /** SMS after an order status change. order must be loaded with the user relation. */
@@ -87,18 +149,17 @@ export class SmsNotificationsService {
     if (!user?.phone) return;
 
     const petName = await this.firstPetName(order.userId);
-    const message = this.smsService.renderTemplate(template.body, {
-      name: user.firstName ?? '',
-      pet: petName ?? '',
-      orderNumber: order.orderNumber ?? '',
-      status: ORDER_STATUS_LABELS[order.status] ?? '',
-      amount: this.formatAmount(Number(order.finalAmount)),
-    });
-
-    await this.smsService.sendMessage(user.phone, message, {
-      userId: order.userId,
-      templateId: template.id,
-      type: SmsMessageType.TRANSACTIONAL,
-    });
+    // Kavenegar template name is the order status value (processing/shipped/...).
+    await this.smsService.sendTemplatedMessage(
+      user.phone,
+      order.status,
+      this.buildOrderTokens(template, order, user, petName),
+      {
+        userId: order.userId,
+        templateId: template.id,
+        type: SmsMessageType.TRANSACTIONAL,
+        logBody: this.logBodyFor(template, order, petName),
+      },
+    );
   }
 }
