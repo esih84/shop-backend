@@ -33,6 +33,17 @@ export const toNumber = ({ value }: TransformArg) =>
     : value;
 
 /**
+ * Like `toNumber`, but an empty value becomes `null` instead of `undefined`. For optional
+ * numeric columns that the admin must be able to *clear*: a partial update ignores
+ * `undefined` (keep the previous value), so emptying the field needs an explicit null.
+ */
+export const toNullableNumber = ({ value }: TransformArg) => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value.trim() === "" ? null : Number(value);
+  return value;
+};
+
+/**
  * In multipart mode arrays arrive as a JSON string; this function parses
  * them. Empty string → undefined, and invalid JSON is passed through to validation
  * without crashing.

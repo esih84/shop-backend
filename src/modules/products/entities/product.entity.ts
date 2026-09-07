@@ -44,6 +44,23 @@ export class Product {
   })
   basePrice: number;
 
+  /**
+   * Purchase (cost) price — what the shop paid for one unit. Optional: most of the
+   * existing catalogue has no recorded cost, and "unknown" must stay distinguishable
+   * from "free". `select: false` is the safety net: the public product endpoints return
+   * raw entities, so leaving this out of every default read is what keeps it off the
+   * storefront. Admin reads opt back in with an explicit `addSelect`.
+   */
+  @Column({
+    name: 'purchase_price',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    nullable: true,
+    select: false,
+  })
+  purchasePrice?: number | null;
+
   @Column({ type: 'int', default: 0 })
   stock: number;
 

@@ -1,6 +1,6 @@
 import {
   IsString, IsOptional, IsBoolean, IsNumber, IsUUID, IsArray,
-  ValidateNested, Min, IsNotEmpty, IsEnum, IsDateString, IsIn,
+  ValidateNested, Min, IsNotEmpty, IsEnum, IsDateString, IsIn, ValidateIf,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
@@ -8,6 +8,7 @@ import {
   emptyToUndefined,
   toBoolean,
   toNumber,
+  toNullableNumber,
   parseJsonArray,
   parseCsv,
 } from '../../../common/transforms';
@@ -51,6 +52,17 @@ export class CreateProductDto {
   @Transform(emptyToUndefined) @IsString() @IsNotEmpty() slug: string;
   @ApiPropertyOptional() @IsOptional() @Transform(emptyToUndefined) @IsString() description?: string;
   @ApiProperty() @Transform(toNumber) @IsNumber() @Min(0) basePrice: number;
+  @ApiPropertyOptional({
+    description:
+      'قیمت خرید (بهای تمام‌شده) — اختیاری؛ خالی یعنی نامشخص. فقط در پنل ادمین دیده می‌شود.',
+    nullable: true,
+  })
+  @IsOptional()
+  @Transform(toNullableNumber)
+  @ValidateIf((_, value) => value !== null)
+  @IsNumber()
+  @Min(0)
+  purchasePrice?: number | null;
   @ApiPropertyOptional({ description: 'موجودی انبار' })
   @IsOptional() @Transform(toNumber) @IsNumber() @Min(0) stock?: number;
   @ApiPropertyOptional({ description: 'کد محصول (اختیاری، یکتا)' })
