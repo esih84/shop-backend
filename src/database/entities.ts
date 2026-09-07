@@ -7,6 +7,7 @@ import { ProductImage } from "../modules/products/entities/product-image.entity"
 import { ProductAttribute } from "../modules/products/entities/product-attribute.entity";
 import { Discount } from "../modules/products/entities/discount.entity";
 import { Review } from "../modules/reviews/entities/review.entity";
+import { ReviewVote } from "../modules/reviews/entities/review-vote.entity";
 import { Cart } from "../modules/cart/entities/cart.entity";
 import { CartItem } from "../modules/cart/entities/cart-item.entity";
 import { Order } from "../modules/orders/entities/order.entity";
@@ -51,6 +52,7 @@ export const entities = [
   ProductAttribute,
   Discount,
   Review,
+  ReviewVote,
   Cart,
   CartItem,
   Order,
