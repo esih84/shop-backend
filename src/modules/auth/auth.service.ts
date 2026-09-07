@@ -6,8 +6,10 @@ import { ConfigService } from "@nestjs/config";
 import { nanoid } from "nanoid";
 import { Otp } from "./entities/otp.entity";
 import { User } from "../users/entities/user.entity";
-import { SendOtpDto, VerifyOtpDto } from "./dto/auth.dto";
+import { LoginDto, SendOtpDto, VerifyOtpDto } from "./dto/auth.dto";
 import { SmsService } from "../sms/sms.service";
+import { Role } from "../../common/decorators/roles.decorator";
+import { comparePassword } from "../../common/utils/password";
 import {
   HttpException,
   HttpStatus,
@@ -126,6 +128,40 @@ export class AuthService {
 
     const tokens = this.generateTokens(user);
     return { ...tokens, user, isNewUser };
+  }
+
+  /**
+   * Password sign-in for the dashboard. Deliberately admin-only: customers have no
+   * password and authenticate through the OTP flow above, so a password that somehow
+   * ends up on a customer account is not a way in.
+   */
+  async loginWithPassword(dto: LoginDto): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    user: User;
+  }> {
+    // password is `select: false` on the entity, so it has to be asked for explicitly.
+    const user = await this.userRepository
+      .createQueryBuilder("u")
+      .addSelect("u.password")
+      .where("u.phone = :phone", { phone: dto.phone })
+      .getOne();
+
+    // One message for every failure mode. A distinct "no such account" or "not an
+    // admin" would turn this endpoint into a way to discover which phone numbers
+    // belong to an admin.
+    const invalid = new UnauthorizedException(
+      "شماره موبایل یا رمز عبور نادرست است",
+    );
+    if (!user || !user.password || !user.isActive || user.role !== Role.ADMIN)
+      throw invalid;
+    if (!(await comparePassword(dto.password, user.password))) throw invalid;
+
+    // The hash must not travel back in the response body.
+    delete user.password;
+
+    const tokens = this.generateTokens(user);
+    return { ...tokens, user };
   }
 
   async refreshToken(

@@ -7,7 +7,6 @@ import {
   OneToMany,
   Index,
 } from 'typeorm';
-import { Exclude } from 'class-transformer';
 import { Role } from '../../../common/decorators/roles.decorator';
 
 @Entity('users')
@@ -33,6 +32,18 @@ export class User {
 
   @Column({ type: 'enum', enum: Role, default: Role.USER })
   role: Role;
+
+  /**
+   * bcrypt hash, only set for accounts that sign in to the dashboard. Null for
+   * customers, who authenticate with an SMS one-time code.
+   *
+   * `select: false` is what keeps the hash out of every ordinary find. No
+   * ClassSerializerInterceptor is registered (see main.ts), so `@Exclude()`
+   * would be a no-op and the hash would ride along in /users/me and
+   * /crm/customers. The login path re-selects it explicitly with addSelect().
+   */
+  @Column({ nullable: true, select: false })
+  password?: string;
 
   @Column({ name: 'is_active', default: true })
   isActive: boolean;

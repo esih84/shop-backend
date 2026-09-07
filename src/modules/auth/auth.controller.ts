@@ -12,7 +12,7 @@ import type { Request, Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
-import { SendOtpDto, VerifyOtpDto } from './dto/auth.dto';
+import { LoginDto, SendOtpDto, VerifyOtpDto } from './dto/auth.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import {
   REFRESH_TOKEN_COOKIE,
@@ -50,6 +50,22 @@ export class AuthController {
       await this.authService.verifyOtp(dto);
     setAuthCookies(res, { accessToken, refreshToken });
     return { user, isNewUser };
+  }
+
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @ApiOperation({ summary: 'Admin sign-in with phone + password' })
+  @ApiResponse({ status: 200, description: 'Sets auth cookies, returns user' })
+  @ApiResponse({ status: 401, description: 'Invalid credentials' })
+  async login(
+    @Body() dto: LoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { accessToken, refreshToken, user } =
+      await this.authService.loginWithPassword(dto);
+    setAuthCookies(res, { accessToken, refreshToken });
+    return { user };
   }
 
   @Post('refresh')
