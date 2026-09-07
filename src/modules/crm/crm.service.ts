@@ -94,6 +94,7 @@ export class CrmService {
         '(u.firstName ILIKE :s OR u.lastName ILIKE :s OR u.phone ILIKE :s)',
         { s: `%${filter.search}%` },
       );
+    if (filter.role) qb.andWhere('u.role = :role', { role: filter.role });
     return qb;
   }
 

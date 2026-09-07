@@ -1,7 +1,8 @@
-import { IsOptional, IsString, IsNumber, IsInt, IsIn, Min, Max } from 'class-validator';
+import { IsOptional, IsString, IsNumber, IsInt, IsIn, IsEnum, Min, Max } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { toNumber } from '../../../common/transforms';
+import { Role } from '../../../common/decorators/roles.decorator';
 
 /**
  * Filter customers by RFM fields. Used both for the dashboard customer list and for
@@ -56,6 +57,11 @@ export class CustomerFilterDto {
 
   @ApiPropertyOptional({ description: 'جست‌وجو در نام/موبایل' })
   @IsOptional() @IsString() search?: string;
+
+  // Admins live in the same table as customers, so the dashboard list needs a way to
+  // separate them. Campaigns never send this, and an absent value filters nothing.
+  @ApiPropertyOptional({ enum: Role, description: 'نقش کاربر (user/admin)' })
+  @IsOptional() @IsEnum(Role) role?: Role;
 
   @ApiPropertyOptional() @IsOptional() @Transform(toNumber) @IsNumber() page?: number;
   @ApiPropertyOptional() @IsOptional() @Transform(toNumber) @IsNumber() limit?: number;
