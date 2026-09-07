@@ -6,11 +6,16 @@ export default registerAs("app", () => ({
   url: process.env.APP_URL,
   // Storefront (frontend) URL for returning the user after payment
   frontendUrl: process.env.FRONTEND_URL,
+  // Shared secret for the storefront's /api/revalidate hook, called when the
+  // admin saves site settings. Leave empty to fall back to the storefront's own
+  // daily revalidation instead of pushing the change immediately.
+  revalidateSecret: process.env.REVALIDATE_SECRET || "",
   // List of allowed CORS origins in production (comma-separated; storefront + dashboard)
   corsOrigins: process.env.CORS_ORIGINS || "",
 
   // OTP
-  otpExpiryMinutes: parseInt(process.env.OTP_EXPIRY_MINUTES || "5", 10),
+  // Kept in sync with the storefront's OTP_TTL_MS resend countdown (2 minutes)
+  otpExpiryMinutes: parseInt(process.env.OTP_EXPIRY_MINUTES || "2", 10),
   otpLength: parseInt(process.env.OTP_LENGTH || "5", 10),
   otpMaxAttempts: parseInt(process.env.OTP_MAX_ATTEMPTS || "5", 10),
 

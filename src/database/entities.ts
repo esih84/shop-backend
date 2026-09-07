@@ -32,6 +32,7 @@ import { SmsCampaign } from "../modules/sms/entities/sms-campaign.entity";
 import { CancellationReason } from "../modules/cancellation-reasons/entities/cancellation-reason.entity";
 import { RfmSegment } from "../modules/crm/entities/rfm-segment.entity";
 import { ShippingMethod } from "../modules/shipping-methods/entities/shipping-method.entity";
+import { SiteSetting } from "../modules/settings/entities/site-setting.entity";
 
 /**
  * Single source of truth for the entity list.
@@ -75,4 +76,5 @@ export const entities = [
   CancellationReason,
   RfmSegment,
   ShippingMethod,
+  SiteSetting,
 ];

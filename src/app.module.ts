@@ -46,6 +46,7 @@ import { CrmModule } from "./modules/crm/crm.module";
 import { CancellationReasonsModule } from "./modules/cancellation-reasons/cancellation-reasons.module";
 import { ShippingMethodsModule } from "./modules/shipping-methods/shipping-methods.module";
 import { LocationsModule } from "./modules/locations/locations.module";
+import { SettingsModule } from "./modules/settings/settings.module";
 
 @Module({
   imports: [
@@ -157,6 +158,7 @@ import { LocationsModule } from "./modules/locations/locations.module";
     CancellationReasonsModule,
     ShippingMethodsModule,
     LocationsModule,
+    SettingsModule,
   ],
 })
 export class AppModule {}
