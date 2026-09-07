@@ -57,6 +57,16 @@ export class ProductsController {
     return this.productsService.findDiscounted(filter);
   }
 
+  // Declared before the `:slug` route below, which would otherwise swallow "suggest".
+  @Get("suggest")
+  @Public()
+  @ApiOperation({
+    summary: "Autocomplete for the header search: products, categories, brands",
+  })
+  suggest(@Query("q") q?: string, @Query("limit") limit?: string) {
+    return this.productsService.suggest(q ?? "", Number(limit) || 6);
+  }
+
   @Get("admin/all")
   @Roles(Role.ADMIN)
   @ApiBearerAuth("access-token")
