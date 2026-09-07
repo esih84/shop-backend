@@ -16,6 +16,8 @@ export enum SmsEvent {
   ORDER_STATUS = 'order_status',
   /** Base template for a promotional campaign. */
   PROMOTIONAL = 'promotional',
+  /** The payment link of an order an admin placed for the customer. */
+  PAYMENT_LINK = 'payment_link',
 }
 
 /** Order/user field that can be mapped onto a Kavenegar Lookup token slot. */
@@ -26,6 +28,11 @@ export enum TokenField {
   ORDER_NUMBER = 'orderNumber',
   AMOUNT = 'amount',
   STATUS_LABEL = 'statusLabel',
+  /**
+   * Code of the order's payment link. Only the code — a Lookup token cannot carry a URL, so the
+   * `petmeal.ir/p/` part lives in the approved Kavenegar template text.
+   */
+  PAYMENT_CODE = 'paymentCode',
 }
 
 /** Which field feeds each Kavenegar Lookup token slot (empty slots are not sent). */

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Query, Res } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from "@nestjs/common";
+import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -28,6 +29,29 @@ export class PaymentController {
   @ApiOperation({ summary: "Start a new payment for an existing pending order" })
   retry(@CurrentUser() user: User, @Body() dto: CreatePaymentDto) {
     return this.paymentService.createForOrder(user, dto.orderId);
+  }
+
+  /**
+   * The public payment link an admin sends a customer. No session and no account are involved —
+   * the token is the credential — so both routes are rate limited on their own: without a guard
+   * here, a token could be brute-forced as fast as the network allows.
+   */
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60000, limit: 20 } })
+  @Get("link/:token")
+  @ApiOperation({ summary: "خلاصه‌ی سفارش برای صفحه‌ی لینک پرداخت" })
+  getLink(@Param("token") token: string) {
+    return this.paymentService.getLinkView(token);
+  }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60000, limit: 10 } })
+  @Post("link/:token")
+  @ApiOperation({ summary: "شروع پرداخت از روی لینک پرداخت" })
+  payLink(@Param("token") token: string) {
+    return this.paymentService.startLinkPayment(token);
   }
 
   /**

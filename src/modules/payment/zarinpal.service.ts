@@ -25,6 +25,13 @@ export class ZarinpalService {
     return this.config.get<string>("zarinpal.merchantId") ?? "";
   }
 
+  /** Abort signal so a silent gateway fails fast instead of holding the checkout request open. */
+  private timeoutSignal(): AbortSignal {
+    return AbortSignal.timeout(
+      this.config.get<number>("zarinpal.timeoutMs") ?? 15000,
+    );
+  }
+
   async request(params: {
     amount: number;
     description: string;
@@ -44,6 +51,7 @@ export class ZarinpalService {
     };
 
     let res: Response;
+    const startedAt = Date.now();
     try {
       res = await fetch(requestUrl, {
         method: "POST",
@@ -52,11 +60,16 @@ export class ZarinpalService {
           Accept: "application/json",
         },
         body: JSON.stringify(body),
+        signal: this.timeoutSignal(),
       });
     } catch (err) {
-      this.logger.error(`Zarinpal request failed: ${(err as Error).message}`);
+      // A timeout arrives here as an AbortError; both cases mean "the gateway did not answer".
+      this.logger.error(
+        `Zarinpal request failed after ${Date.now() - startedAt}ms: ${(err as Error).message}`,
+      );
       throw new BadRequestException("ارتباط با درگاه پرداخت برقرار نشد");
     }
+    this.logger.log(`Zarinpal request took ${Date.now() - startedAt}ms`);
 
     const json = (await res
       .json()
@@ -87,6 +100,7 @@ export class ZarinpalService {
     };
 
     let res: Response;
+    const startedAt = Date.now();
     try {
       res = await fetch(verifyUrl, {
         method: "POST",
@@ -95,9 +109,12 @@ export class ZarinpalService {
           Accept: "application/json",
         },
         body: JSON.stringify(body),
+        signal: this.timeoutSignal(),
       });
     } catch (err) {
-      this.logger.error(`Zarinpal verify failed: ${(err as Error).message}`);
+      this.logger.error(
+        `Zarinpal verify failed after ${Date.now() - startedAt}ms: ${(err as Error).message}`,
+      );
       return { ok: false };
     }
 

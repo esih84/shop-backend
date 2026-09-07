@@ -19,6 +19,9 @@ import { paginated } from "../../common/dto/paginated-result";
 /** Kavenegar Lookup template name used for the post-payment purchase confirmation. */
 export const PURCHASE_PAID_TEMPLATE = "purchase_paid";
 
+/** Kavenegar Lookup template name for the payment link of an admin-placed order. */
+export const PAYMENT_LINK_TEMPLATE = "payment_link";
+
 interface KavenegarLookupResponse {
   return?: { status?: number; message?: string };
   entries?: Array<{ messageid?: number; status?: number; statustext?: string }>;
@@ -387,6 +390,8 @@ export class SmsService {
         return this.formatAmountToken(100000);
       case TokenField.STATUS_LABEL:
         return "ارسال شد";
+      case TokenField.PAYMENT_CODE:
+        return "ab23cd45ef67";
       default:
         return "";
     }
@@ -419,7 +424,9 @@ export class SmsService {
     const lookupTemplate =
       template.event === SmsEvent.PURCHASE_PAID
         ? PURCHASE_PAID_TEMPLATE
-        : (template.orderStatus ?? "processing");
+        : template.event === SmsEvent.PAYMENT_LINK
+          ? PAYMENT_LINK_TEMPLATE
+          : (template.orderStatus ?? "processing");
     const tokens = this.buildTokensFromMap(template.tokenMap, (field) =>
       this.sampleFieldValue(field),
     );

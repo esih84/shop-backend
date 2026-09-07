@@ -1,15 +1,52 @@
-import { BadRequestException, Injectable, Logger } from "@nestjs/common";
+import {
+  BadRequestException,
+  HttpException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, MoreThanOrEqual, Repository } from "typeorm";
 import { Order, OrderStatus } from "../orders/entities/order.entity";
 import { User } from "../users/entities/user.entity";
-import { Payment, PaymentStatus } from "./entities/payment.entity";
+import { Payment, PaymentSource, PaymentStatus } from "./entities/payment.entity";
 import { ZarinpalService } from "./zarinpal.service";
 import { CrmService } from "../crm/crm.service";
 import { SmsNotificationsService } from "../sms/sms-notifications.service";
-import { OrdersService } from "../orders/orders.service";
+import { EmptyCartException, OrdersService } from "../orders/orders.service";
 import { CreateOrderDto } from "../orders/dto/order.dto";
+
+/**
+ * The public face of a payment link — everything the page at `/p/<token>` needs, and nothing
+ * more. See `PaymentService.getLinkView`.
+ */
+export interface PaymentLinkView {
+  orderNumber: string | null;
+  status: OrderStatus;
+  /** Whether the link can still start a payment right now. */
+  payable: boolean;
+  expired: boolean;
+  expiresAt: Date | null;
+  totalAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  items: {
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+  }[];
+  shippingMethodLabel: string | null;
+  shippingAddress: {
+    firstName: string;
+    lastName: string;
+    province?: string;
+    city: string;
+    address: string;
+    plaque: string;
+  } | null;
+}
 
 @Injectable()
 export class PaymentService {
@@ -26,17 +63,110 @@ export class PaymentService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /** How long a repeat checkout counts as a retry of the last order rather than a new order. */
+  private readonly reuseWindowMinutes =
+    Number(process.env.ORDER_REUSE_WINDOW_MINUTES) > 0
+      ? Number(process.env.ORDER_REUSE_WINDOW_MINUTES)
+      : 15;
+
   /**
    * One-step checkout (like Snappfood): creates a PENDING order from the user's cart,
    * then creates the payment transaction and returns the gateway URL — all in one request.
-   * Resource consumption (stock/coupon/points/cart) happens on successful payment confirmation, not here.
+   * Stock is reserved and the cart is emptied when the order is created; coupon/points are
+   * consumed on successful payment confirmation.
    */
   async checkout(
     user: User,
     dto: CreateOrderDto,
   ): Promise<{ gatewayUrl: string; authority: string; orderId: string }> {
-    const order = await this.ordersService.createFromCart(user, dto);
-    return this.startPayment(user, order);
+    const startedAt = Date.now();
+    let order: Order;
+    try {
+      order = await this.ordersService.createFromCart(user, dto);
+    } catch (err) {
+      // A previous attempt may already have created the order — the browser timed out while the
+      // backend finished, the user double-clicked, or the gateway leg failed. The cart is emptied
+      // atomically with order creation, so an empty cart here can mean "retry", not "new order";
+      // creating a second order would reserve the same stock twice.
+      if (err instanceof EmptyCartException) {
+        const reusable = await this.findRecentUnpaidOrder(user.id);
+        if (reusable) return this.startPayment(user, reusable);
+      }
+      throw err;
+    }
+    const orderMs = Date.now() - startedAt;
+
+    // Let the customer know the order is registered and waiting for payment. Fire-and-forget:
+    // the SMS must never delay or break the redirect to the gateway.
+    void this.sendAwaitingPaymentSms(order.id);
+
+    const gatewayStartedAt = Date.now();
+    try {
+      const result = await this.startPayment(user, order);
+      this.logger.log(
+        `checkout order=${orderMs}ms gateway=${Date.now() - gatewayStartedAt}ms ` +
+          `total=${Date.now() - startedAt}ms orderNumber=${order.orderNumber ?? order.id}`,
+      );
+      return result;
+    } catch (err) {
+      // The order exists and already holds reserved stock — only the gateway leg failed. Return
+      // its id so the storefront can offer "retry payment" instead of a dead end.
+      this.logger.error(
+        `شروع پرداخت برای سفارش ${order.orderNumber ?? order.id} شکست خورد: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      throw new BadRequestException({
+        message: this.errorMessage(
+          err,
+          "سفارش شما ثبت شد اما اتصال به درگاه پرداخت برقرار نشد",
+        ),
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+      });
+    }
+  }
+
+  /** The newest still-unpaid order created inside the reuse window, if any. */
+  private async findRecentUnpaidOrder(userId: string): Promise<Order | null> {
+    const since = new Date(Date.now() - this.reuseWindowMinutes * 60 * 1000);
+    return this.dataSource.getRepository(Order).findOne({
+      where: {
+        userId,
+        status: OrderStatus.AWAITING_PAYMENT,
+        createdAt: MoreThanOrEqual(since),
+      },
+      order: { createdAt: "DESC" },
+    });
+  }
+
+  /**
+   * "Awaiting payment" status SMS for a freshly created order. Silently does nothing when no
+   * active template exists, and never throws — order placement must not depend on it.
+   */
+  private async sendAwaitingPaymentSms(orderId: string): Promise<void> {
+    try {
+      // sendOrderStatus needs the order with its user loaded.
+      const fresh = await this.dataSource.getRepository(Order).findOne({
+        where: { id: orderId },
+        relations: { user: true },
+      });
+      if (fresh) await this.smsNotifications.sendOrderStatus(fresh);
+    } catch (e) {
+      this.logger.warn(`awaiting-payment SMS failed: ${e}`);
+    }
+  }
+
+  /** Pulls the user-facing message out of a Nest exception so it is not replaced by a generic one. */
+  private errorMessage(err: unknown, fallback: string): string {
+    if (err instanceof HttpException) {
+      const res = err.getResponse();
+      if (typeof res === "string") return res;
+      const message = (res as { message?: string | string[] })?.message;
+      if (Array.isArray(message)) return message[0] ?? fallback;
+      if (typeof message === "string") return message;
+    }
+    return fallback;
   }
 
   /**
@@ -54,10 +184,17 @@ export class PaymentService {
     return this.startPayment(user, order);
   }
 
-  /** Create a payment record for an order and get the Zarinpal gateway URL. */
+  /**
+   * Create a payment record for an order and get the Zarinpal gateway URL.
+   *
+   * `payer` is whoever the gateway should be told about — the signed-in customer at checkout, or
+   * the order's owner when the payment came from a shared link, where there is no session at all.
+   * `source` is stored so `verify` knows which page to send them back to.
+   */
   private async startPayment(
-    user: User,
+    payer: User,
     order: Order,
+    source: PaymentSource = PaymentSource.STOREFRONT,
   ): Promise<{ gatewayUrl: string; authority: string; orderId: string }> {
     const amount = Number(order.finalAmount);
     if (!(amount > 0)) {
@@ -67,8 +204,9 @@ export class PaymentService {
     const payment = await this.paymentRepo.save(
       this.paymentRepo.create({
         orderId: order.id,
-        userId: user.id,
+        userId: payer.id,
         amount,
+        source,
         status: PaymentStatus.PENDING,
       }),
     );
@@ -78,14 +216,89 @@ export class PaymentService {
       amount,
       description: `پرداخت سفارش ${order.orderNumber ?? order.id}`,
       callbackUrl: `${appUrl}/api/v1/payments/verify`,
-      mobile: user.phone,
-      email: user.email ?? undefined,
+      mobile: payer.phone,
+      email: payer.email ?? undefined,
     });
 
     payment.authority = authority;
     await this.paymentRepo.save(payment);
 
     return { gatewayUrl, authority, orderId: order.id };
+  }
+
+  /**
+   * What the public payment page shows for a link.
+   *
+   * Deliberately not the order entity: the link is opened by whoever holds it, with no sign-in,
+   * so it hands out only what the payer needs to recognise the order and check where it is going
+   * — never the customer's phone number, account, or anything about other orders.
+   */
+  async getLinkView(token: string): Promise<PaymentLinkView> {
+    const order = await this.dataSource.getRepository(Order).findOne({
+      where: { paymentLinkToken: token },
+      relations: { items: true },
+    });
+    if (!order) throw new NotFoundException("لینک پرداخت معتبر نیست");
+
+    const expiresAt = order.paymentLinkExpiresAt ?? null;
+    const expired = !!expiresAt && expiresAt.getTime() <= Date.now();
+
+    return {
+      orderNumber: order.orderNumber ?? null,
+      status: order.status,
+      payable: order.status === OrderStatus.AWAITING_PAYMENT && !expired,
+      expired,
+      expiresAt,
+      totalAmount: Number(order.totalAmount),
+      discountAmount: Number(order.discountAmount),
+      finalAmount: Number(order.finalAmount),
+      items: (order.items ?? []).map((item) => ({
+        productName: item.productName,
+        quantity: item.quantity,
+        unitPrice: Number(item.unitPrice),
+        totalPrice: Number(item.totalPrice),
+      })),
+      shippingMethodLabel: order.shippingMethodLabel ?? null,
+      shippingAddress: order.shippingAddress
+        ? {
+            firstName: order.shippingAddress.firstName,
+            lastName: order.shippingAddress.lastName,
+            province: order.shippingAddress.province,
+            city: order.shippingAddress.city,
+            address: order.shippingAddress.address,
+            plaque: order.shippingAddress.plaque,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Start a gateway payment from a shared link. There is no session here — the token is the only
+   * credential, so every condition (does it exist, is the order still unpaid, has the link
+   * outlived its window) is re-checked on this side before any money is asked for.
+   */
+  async startLinkPayment(
+    token: string,
+  ): Promise<{ gatewayUrl: string; authority: string; orderId: string }> {
+    const order = await this.dataSource.getRepository(Order).findOne({
+      where: { paymentLinkToken: token },
+      relations: { user: true },
+    });
+    if (!order) throw new NotFoundException("لینک پرداخت معتبر نیست");
+    if (order.status !== OrderStatus.AWAITING_PAYMENT) {
+      throw new BadRequestException("این سفارش قابل پرداخت نیست");
+    }
+    const expiresAt = order.paymentLinkExpiresAt;
+    if (expiresAt && expiresAt.getTime() <= Date.now()) {
+      throw new BadRequestException(
+        "مهلت این لینک پرداخت به پایان رسیده است؛ با فروشگاه تماس بگیرید",
+      );
+    }
+    if (!order.user) {
+      throw new BadRequestException("مشتری این سفارش یافت نشد");
+    }
+
+    return this.startPayment(order.user, order, PaymentSource.LINK);
   }
 
   /**
@@ -104,9 +317,19 @@ export class PaymentService {
     }
 
     const orderId = payment.orderId;
-    const failUrl = `${frontendUrl}/payment/callback?status=failed&orderId=${orderId}`;
+    // A link payer has no session: the storefront's order page would only bounce them to login,
+    // so they go back to the link they came from, which shows the same result.
+    const linkToken =
+      payment.source === PaymentSource.LINK
+        ? payment.order?.paymentLinkToken
+        : null;
+    const failUrl = linkToken
+      ? `${frontendUrl}/p/${linkToken}?status=failed`
+      : `${frontendUrl}/payment/callback?status=failed&orderId=${orderId}`;
     const successUrl = (refId?: string) =>
-      `${frontendUrl}/payment/callback?status=success&orderId=${orderId}&refId=${refId ?? ""}`;
+      linkToken
+        ? `${frontendUrl}/p/${linkToken}?status=success&refId=${refId ?? ""}`
+        : `${frontendUrl}/payment/callback?status=success&orderId=${orderId}&refId=${refId ?? ""}`;
 
     // Already-successful payment → same result
     if (payment.status === PaymentStatus.PAID) {
@@ -178,14 +401,18 @@ export class PaymentService {
       return failUrl;
     }
 
-    // Best-effort side effects (RFM update + purchase SMS) must not delay the user's redirect,
+    // Best-effort side effects (RFM update + paid-status SMS) must not delay the user's redirect,
     // so they are fire-and-forget: kicked off in the background and never awaited.
     void this.crmService
       .recordPurchase(payment.userId, Number(payment.amount), paidAt)
       .catch((e) => this.logger.warn(`recordPurchase failed: ${e}`));
-    void this.smsNotifications
-      .sendPurchaseConfirmation(orderId)
-      .catch((e) => this.logger.warn(`purchase SMS failed: ${e}`));
+    // The paid order goes through the same status-change SMS path as every other status;
+    // sendOrderStatus needs the order with its user loaded, so reload it here.
+    void this.dataSource
+      .getRepository(Order)
+      .findOne({ where: { id: orderId }, relations: { user: true } })
+      .then((fresh) => fresh && this.smsNotifications.sendOrderStatus(fresh))
+      .catch((e) => this.logger.warn(`paid status SMS failed: ${e}`));
 
     return successUrl(result.refId);
   }

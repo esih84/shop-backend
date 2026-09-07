@@ -6,7 +6,7 @@ import { Pet } from '../pets/entities/pet.entity';
 import { User } from '../users/entities/user.entity';
 import {
   LookupTokens,
-  PURCHASE_PAID_TEMPLATE,
+  PAYMENT_LINK_TEMPLATE,
   SmsService,
 } from './sms.service';
 import {
@@ -36,8 +36,6 @@ export class SmsNotificationsService {
   private readonly logger = new Logger(SmsNotificationsService.name);
 
   constructor(
-    @InjectRepository(Order)
-    private readonly orderRepo: Repository<Order>,
     @InjectRepository(Pet)
     private readonly petRepo: Repository<Pet>,
     private readonly smsService: SmsService,
@@ -58,7 +56,13 @@ export class SmsNotificationsService {
   /** Resolve a mapped token field to its raw value for a given order/user/pet. */
   private resolveField(
     field: TokenField,
-    ctx: { order: Order; user: User; petName?: string },
+    ctx: {
+      order: Order;
+      user: User;
+      petName?: string;
+      /** Only set when sending a payment link. */
+      paymentCode?: string;
+    },
   ): string {
     switch (field) {
       case TokenField.FIRST_NAME:
@@ -75,6 +79,8 @@ export class SmsNotificationsService {
         return this.smsService.formatAmountToken(Number(ctx.order.finalAmount));
       case TokenField.STATUS_LABEL:
         return ORDER_STATUS_LABELS[ctx.order.status] ?? '';
+      case TokenField.PAYMENT_CODE:
+        return ctx.paymentCode ?? '';
       default:
         return '';
     }
@@ -86,9 +92,10 @@ export class SmsNotificationsService {
     order: Order,
     user: User,
     petName?: string,
+    paymentCode?: string,
   ): LookupTokens {
     return this.smsService.buildTokensFromMap(template.tokenMap, (field) =>
-      this.resolveField(field, { order, user, petName }),
+      this.resolveField(field, { order, user, petName, paymentCode }),
     );
   }
 
@@ -108,33 +115,6 @@ export class SmsNotificationsService {
       });
     }
     return `${ORDER_STATUS_LABELS[order.status] ?? ''} — سفارش ${order.orderNumber ?? ''}`.trim();
-  }
-
-  /** Purchase-confirmation SMS after a successful payment. */
-  async sendPurchaseConfirmation(orderId: string): Promise<void> {
-    const template = await this.smsService.findActiveTemplate(
-      SmsEvent.PURCHASE_PAID,
-    );
-    if (!template) return;
-
-    const order = await this.orderRepo.findOne({
-      where: { id: orderId },
-      relations: { user: true },
-    });
-    if (!order?.user?.phone) return;
-
-    const petName = await this.firstPetName(order.userId);
-    await this.smsService.sendTemplatedMessage(
-      order.user.phone,
-      PURCHASE_PAID_TEMPLATE,
-      this.buildOrderTokens(template, order, order.user, petName),
-      {
-        userId: order.userId,
-        templateId: template.id,
-        type: SmsMessageType.TRANSACTIONAL,
-        logBody: this.logBodyFor(template, order, petName),
-      },
-    );
   }
 
   /** SMS after an order status change. order must be loaded with the user relation. */
@@ -161,5 +141,37 @@ export class SmsNotificationsService {
         logBody: this.logBodyFor(template, order, petName),
       },
     );
+  }
+
+  /**
+   * Texts the customer the payment link of an order an admin placed for them.
+   *
+   * Only the link code travels as a token: a Lookup token cannot hold a URL, so the address
+   * around it (`petmeal.ir/p/…`) belongs to the approved Kavenegar template. Returns whether a
+   * message was actually sent — unlike a status SMS, the admin is waiting on the answer and has
+   * to be told when no active template exists.
+   */
+  async sendPaymentLink(order: Order, paymentCode: string): Promise<boolean> {
+    const template = await this.smsService.findActiveTemplate(
+      SmsEvent.PAYMENT_LINK,
+    );
+    if (!template) return false;
+
+    const user = order.user;
+    if (!user?.phone) return false;
+
+    const petName = await this.firstPetName(order.userId);
+    await this.smsService.sendTemplatedMessage(
+      user.phone,
+      PAYMENT_LINK_TEMPLATE,
+      this.buildOrderTokens(template, order, user, petName, paymentCode),
+      {
+        userId: order.userId,
+        templateId: template.id,
+        type: SmsMessageType.TRANSACTIONAL,
+        logBody: `لینک پرداخت سفارش ${order.orderNumber ?? ''} — کد ${paymentCode}`,
+      },
+    );
+    return true;
   }
 }

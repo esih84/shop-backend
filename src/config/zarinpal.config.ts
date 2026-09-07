@@ -6,8 +6,7 @@ import { registerAs } from "@nestjs/config";
  */
 export default registerAs("zarinpal", () => ({
   merchantId:
-    process.env.ZARINPAL_MERCHANT_ID ||
-    "00000000-0000-0000-0000-000000000000",
+    process.env.ZARINPAL_MERCHANT_ID || "00000000-0000-0000-0000-000000000000",
   requestUrl:
     process.env.ZARINPAL_REQUEST_URL ||
     "https://sandbox.zarinpal.com/pg/v4/payment/request.json",
@@ -17,4 +16,7 @@ export default registerAs("zarinpal", () => ({
   gatewayUrl:
     process.env.ZARINPAL_GATEWAY_URL ||
     "https://sandbox.zarinpal.com/pg/StartPay",
+  // A hung gateway must fail well before the storefront's own 30s HTTP timeout, so the user
+  // gets an actionable error (and the retry button) instead of a frozen page.
+  timeoutMs: parseInt(process.env.ZARINPAL_TIMEOUT_MS || "15000", 10),
 }));
