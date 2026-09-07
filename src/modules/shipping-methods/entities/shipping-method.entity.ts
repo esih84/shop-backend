@@ -1,0 +1,55 @@
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+} from 'typeorm';
+
+@Entity('shipping_methods')
+export class ShippingMethod {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  /** Persian display label shown at checkout and on the order. */
+  @Column()
+  label: string;
+
+  /** Stable machine key; this is what gets stored on the order. */
+  @Index({ unique: true })
+  @Column()
+  slug: string;
+
+  /** Short line under the label at checkout, e.g. «پس‌کرایه (هزینه هنگام تحویل)». */
+  @Column({ nullable: true })
+  description?: string;
+
+  /** Whether the method is offered at checkout at all. */
+  @Column({ name: 'is_active', default: true })
+  isActive: boolean;
+
+  /**
+   * Cities this method is offered in. An empty array means the method is
+   * global (offered everywhere).
+   */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  cities: string[];
+
+  /**
+   * When the selected city matches one of `cities`, hide the global methods.
+   * This is what makes the Mashhad courier replace tipax/post rather than
+   * being listed alongside them.
+   */
+  @Column({ name: 'replaces_global', default: false })
+  replacesGlobal: boolean;
+
+  @Column({ type: 'int', default: 0 })
+  order: number;
+
+  @CreateDateColumn({ name: 'created_at' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at' })
+  updatedAt: Date;
+}

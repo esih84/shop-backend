@@ -44,6 +44,7 @@ import { PaymentModule } from "./modules/payment/payment.module";
 import { SmsModule } from "./modules/sms/sms.module";
 import { CrmModule } from "./modules/crm/crm.module";
 import { CancellationReasonsModule } from "./modules/cancellation-reasons/cancellation-reasons.module";
+import { ShippingMethodsModule } from "./modules/shipping-methods/shipping-methods.module";
 import { LocationsModule } from "./modules/locations/locations.module";
 
 @Module({
@@ -154,6 +155,7 @@ import { LocationsModule } from "./modules/locations/locations.module";
     CrmModule,
     SmsModule,
     CancellationReasonsModule,
+    ShippingMethodsModule,
     LocationsModule,
   ],
 })
