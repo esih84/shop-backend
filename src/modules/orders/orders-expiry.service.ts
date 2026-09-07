@@ -4,6 +4,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { LessThan, Repository } from "typeorm";
 import { Order, OrderStatus } from "./entities/order.entity";
 import { OrdersService } from "./orders.service";
+import { paymentTtlHours } from "./order-payment-window";
 
 /**
  * Auto-cancels orders that were never paid. An order reserves stock at creation
@@ -15,7 +16,7 @@ export class OrdersExpiryService {
   private readonly logger = new Logger(OrdersExpiryService.name);
 
   /** Payment window in hours before an unpaid order is auto-cancelled (default 24h). */
-  private readonly ttlHours = Number(process.env.ORDER_PAYMENT_TTL_HOURS ?? 24);
+  private readonly ttlHours = paymentTtlHours();
 
   constructor(
     @InjectRepository(Order)

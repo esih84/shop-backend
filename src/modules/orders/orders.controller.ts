@@ -1,10 +1,14 @@
-import { Controller, Get, Put, Body, Param, Query } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Param, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles, Role } from '../../common/decorators/roles.decorator';
 import { User } from '../users/entities/user.entity';
 import { UpdateOrderStatusDto } from './dto/order.dto';
+import {
+  CreateManualOrderDto,
+  MarkOrderPaidDto,
+} from './dto/manual-order.dto';
 
 @ApiTags('orders')
 @ApiBearerAuth('access-token')
@@ -23,6 +27,44 @@ export class OrdersController {
     @Query('limit') limit = 20,
   ) {
     return this.ordersService.findUserOrders(user.id, page, limit);
+  }
+
+  @Post('admin/manual')
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'ثبت دستی سفارش برای یک مشتری (admin)',
+    description:
+      'سفارش را برای مشتری موجود یا شماره‌ی موبایل جدید ثبت می‌کند و — جز در حالت پرداخت نقدی — لینک پرداخت می‌سازد.',
+  })
+  createManual(@CurrentUser() admin: User, @Body() dto: CreateManualOrderDto) {
+    return this.ordersService.createManualOrder(admin, dto);
+  }
+
+  @Post('admin/:id/payment-link')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'ساخت/تمدید لینک پرداخت سفارش (admin)' })
+  issuePaymentLink(@Param('id') id: string) {
+    return this.ordersService.issuePaymentLink(id);
+  }
+
+  @Post('admin/:id/payment-link/sms')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'ارسال پیامکِ لینک پرداخت به مشتری (admin)' })
+  sendPaymentLinkSms(@Param('id') id: string) {
+    return this.ordersService.sendPaymentLinkSms(id);
+  }
+
+  @Post('admin/:id/mark-paid')
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'ثبت پرداخت خارج از درگاه — نقدی/کارت‌به‌کارت/POS (admin)',
+  })
+  markPaid(
+    @CurrentUser() admin: User,
+    @Param('id') id: string,
+    @Body() dto: MarkOrderPaidDto,
+  ) {
+    return this.ordersService.markPaidOffline(id, dto, admin.id);
   }
 
   @Get('admin/all')
@@ -51,7 +93,7 @@ export class OrdersController {
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Get any order details (admin)' })
   findOneAdmin(@Param('id') id: string) {
-    return this.ordersService.findById(id);
+    return this.ordersService.findByIdAdmin(id);
   }
 
   @Get(':id')
