@@ -16,6 +16,7 @@ import { Brand } from '../../brands/entities/brand.entity';
 import { ProductImage } from './product-image.entity';
 import { ProductAttribute } from './product-attribute.entity';
 import { Discount } from './discount.entity';
+import { ProductRelatedProduct } from './product-related-product.entity';
 import { Review } from '../../reviews/entities/review.entity';
 
 @Entity('products')
@@ -100,6 +101,13 @@ export class Product {
 
   @OneToMany(() => Review, (r) => r.product)
   reviews: Review[];
+
+  /**
+   * Curated related products ("خرید رو کامل‌تر کن"), ordered by `order`. Not cascaded — the
+   * service replaces the whole set explicitly (see `syncRelatedProducts`).
+   */
+  @OneToMany(() => ProductRelatedProduct, (r) => r.product)
+  relatedLinks: ProductRelatedProduct[];
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

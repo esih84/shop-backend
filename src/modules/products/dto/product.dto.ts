@@ -71,6 +71,17 @@ export class CreateProductDto {
   @IsUUID('all', { each: true })
   categoryIds?: string[];
 
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'محصولات مرتبط («خرید رو کامل‌تر کن») — ترتیب آرایه همان ترتیب نمایش است. در حالت multipart رشته‌ی JSON.',
+  })
+  @IsOptional()
+  @Transform(parseJsonArray)
+  @IsArray()
+  @IsUUID('all', { each: true })
+  relatedProductIds?: string[];
+
   @ApiPropertyOptional() @IsOptional() @Transform(toBoolean) @IsBoolean() isActive?: boolean;
 
   @ApiPropertyOptional({ description: 'ترتیب نمایش (عدد بزرگ‌تر = بالاتر)' })

@@ -91,6 +91,19 @@ export class ProductsController {
     return this.productsService.importFromExcel(file.buffer);
   }
 
+  @Get(":id/related")
+  @Public()
+  @ApiOperation({
+    summary: "محصولات مرتبطِ دست‌چین‌شده‌ی یک محصول، به ترتیب تعیین‌شده توسط ادمین",
+  })
+  findRelated(@Param("id") id: string, @Query("limit") limit?: string) {
+    const parsed = Number(limit);
+    return this.productsService.findRelated(
+      id,
+      Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
+    );
+  }
+
   @Get(":slug")
   @Public()
   @ApiOperation({ summary: "Get product details by slug" })
