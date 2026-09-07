@@ -26,6 +26,10 @@ export class Address {
   @Column()
   label: string;
 
+  /** Nullable so addresses saved before the province picker existed keep working. */
+  @Column({ nullable: true })
+  province?: string;
+
   @Column()
   city: string;
 

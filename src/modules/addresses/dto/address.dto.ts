@@ -7,7 +7,12 @@ export class CreateAddressDto {
   @IsNotEmpty()
   label: string;
 
-  @ApiProperty({ example: 'تهران' })
+  @ApiProperty({ example: 'خراسان رضوی' })
+  @IsString()
+  @IsNotEmpty()
+  province: string;
+
+  @ApiProperty({ example: 'مشهد' })
   @IsString()
   @IsNotEmpty()
   city: string;
