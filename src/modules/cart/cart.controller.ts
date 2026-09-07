@@ -1,8 +1,14 @@
 import { Controller, Get, Post, Put, Delete, Body, Param } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { CartService } from './cart.service';
-import { AddCartItemDto, UpdateCartItemDto, MergeCartDto } from './dto/cart.dto';
+import {
+  AddCartItemDto,
+  UpdateCartItemDto,
+  MergeCartDto,
+  ValidateCartDto,
+} from './dto/cart.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 import { User } from '../users/entities/user.entity';
 
 @ApiTags('cart')
@@ -21,6 +27,15 @@ export class CartController {
   @ApiOperation({ summary: 'Add item to cart' })
   addItem(@CurrentUser() user: User, @Body() dto: AddCartItemDto) {
     return this.cartService.addItem(user, dto);
+  }
+
+  @Public()
+  @Post('validate')
+  @ApiOperation({
+    summary: 'Check cart lines against live stock/availability (works for guests)',
+  })
+  validate(@Body() dto: ValidateCartDto) {
+    return this.cartService.validateItems(dto);
   }
 
   @Post('merge')
