@@ -62,6 +62,7 @@
     "luxon": "^3.7.2",
     "multer": "^2.1.1",
     "nanoid": "^5.1.11",
+    "nestjs-cls": "^6.3.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pg": "^8.21.0",

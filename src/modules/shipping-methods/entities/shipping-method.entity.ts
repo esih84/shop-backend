@@ -44,6 +44,14 @@ export class ShippingMethod {
   @Column({ name: 'replaces_global', default: false })
   replacesGlobal: boolean;
 
+  /**
+   * Whether the customer must give a street address, plaque and postal code. Off for methods
+   * where the customer collects the parcel themselves (e.g. a freight terminal), so only the
+   * recipient name and province/city are asked for.
+   */
+  @Column({ name: 'requires_address', default: true })
+  requiresAddress: boolean;
+
   @Column({ type: 'int', default: 0 })
   order: number;
 

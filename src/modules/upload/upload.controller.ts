@@ -16,10 +16,13 @@ import { UploadService } from "./upload.service";
 import { Roles, Role } from "../../common/decorators/roles.decorator";
 import { FileUploadDto } from "./dto/upload.dto";
 import { Public } from "src/common/decorators/public.decorator";
+import { SkipAudit } from "../audit-log/decorators/skip-audit.decorator";
 
 @ApiTags("upload")
 @ApiBearerAuth("access-token")
 @Roles(Role.ADMIN)
+// Raw image uploads are an intermediate step of another edit, which is logged on its own.
+@SkipAudit()
 // @Public()
 @Controller("upload")
 export class UploadController {

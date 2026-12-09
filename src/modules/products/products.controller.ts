@@ -1,3 +1,7 @@
+import { RequirePermission } from "../inventory/access.service";
+import { CurrentUser as InventoryActor } from "../../common/decorators/current-user.decorator";
+import { User as ProductActor } from "../users/entities/user.entity";
+import { ForbiddenException as ProductForbidden } from "@nestjs/common";
 import {
   Controller,
   Get,
@@ -22,6 +26,7 @@ import {
   ApiConsumes,
 } from "@nestjs/swagger";
 import { ProductsService } from "./products.service";
+import { BulkProductsDto } from "./dto/bulk-products.dto";
 import {
   CreateProductDto,
   UpdateProductDto,
@@ -68,7 +73,7 @@ export class ProductsController {
   }
 
   @Get("admin/all")
-  @Roles(Role.ADMIN)
+  @RequirePermission("products.read")
   @ApiBearerAuth("access-token")
   @ApiOperation({
     summary: "List all products including inactive (admin)",
@@ -77,8 +82,32 @@ export class ProductsController {
     return this.productsService.findAll(filter, true);
   }
 
-  @Get("admin/:id")
+  @Get("admin/ids")
+  @RequirePermission("products.read")
+  @ApiBearerAuth("access-token")
+  @ApiOperation({
+    summary: "شناسه‌ی همه‌ی محصولات یک فیلتر — برای انتخاب گروهی (admin)",
+    description:
+      'پشتیبان «انتخاب همه‌ی نتایج» در جدول محصولات: همان فیلترهای admin/all را می‌گیرد و شناسه‌ها را بدون صفحه‌بندی برمی‌گرداند.',
+  })
+  listIdsAdmin(@Query() filter: FilterProductsDto) {
+    return this.productsService.listIds(filter);
+  }
+
+  @Post("admin/bulk")
   @Roles(Role.ADMIN)
+  @ApiBearerAuth("access-token")
+  @ApiOperation({
+    summary: "اعمال گروهی یک عملیات روی چند محصول (admin)",
+    description:
+      'موجودی، فعال/غیرفعال، دسته‌بندی، برند، تخفیف یا حذف. شناسه‌های نامعتبر در skipped برمی‌گردند و بقیه‌ی دسته انجام می‌شود.',
+  })
+  bulkUpdate(@Body() dto: BulkProductsDto) {
+    return this.productsService.bulkUpdate(dto);
+  }
+
+  @Get("admin/:id")
+  @RequirePermission("products.read")
   @ApiBearerAuth("access-token")
   @ApiOperation({
     summary: "Get a single product by id including inactive (admin)",
@@ -136,7 +165,7 @@ export class ProductsController {
   }
 
   @Put(":id")
-  @Roles(Role.ADMIN)
+  @RequirePermission("products.edit")
   @ApiBearerAuth("access-token")
   @ApiConsumes("multipart/form-data", "application/json")
   @ApiOperation({ summary: "Update product (admin) — با آپلود تصاویر" })
@@ -144,10 +173,12 @@ export class ProductsController {
   update(
     @Param("id") id: string,
     @Body() dto: UpdateProductDto,
+    @InventoryActor() actor: ProductActor,
     @UploadedFiles() images?: Express.Multer.File[],
   ) {
     console.log(images);
 
+    if (actor.role !== Role.ADMIN && dto.stock !== undefined) throw new ProductForbidden();
     return this.productsService.update(id, dto, images);
   }
 

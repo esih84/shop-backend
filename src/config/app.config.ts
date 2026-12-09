@@ -42,6 +42,14 @@ export default registerAs("app", () => ({
   smsSender: process.env.SMS_SENDER || "",
   // Approved template name in the Kavenegar panel for sending the one-time code
   smsTemplate: process.env.SMS_TEMPLATE || "",
+  // Melipayamak (used when SMS_PROVIDER=melipayamak or chosen in the panel)
+  melipayamakUsername: process.env.MELIPAYAMAK_USERNAME || "",
+  melipayamakPassword: process.env.MELIPAYAMAK_PASSWORD || "",
+  melipayamakSender: process.env.MELIPAYAMAK_SENDER || "",
+  melipayamakOtpBodyId: process.env.MELIPAYAMAK_OTP_BODY_ID || "",
+
+  // Encrypts the secret fields (SMS key, merchant id) saved from the panel's integrations page
+  integrationsEncKey: process.env.INTEGRATIONS_ENC_KEY || "",
 
   // Email
   mailHost: process.env.MAIL_HOST || "smtp.gmail.com",

@@ -21,6 +21,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   [OrderStatus.AWAITING_PAYMENT]: 'در انتظار پرداخت',
   [OrderStatus.PAID]: 'پرداخت‌شده',
   [OrderStatus.PROCESSING]: 'در حال آماده‌سازی',
+  [OrderStatus.PACKED]: 'بسته‌بندی شد',
   [OrderStatus.SHIPPED]: 'ارسال شد',
   [OrderStatus.DELIVERED]: 'تحویل شد',
   [OrderStatus.CANCELLED]: 'لغو شد',

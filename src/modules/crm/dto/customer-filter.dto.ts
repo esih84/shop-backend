@@ -1,7 +1,20 @@
-import { IsOptional, IsString, IsNumber, IsInt, IsIn, IsEnum, Min, Max } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  IsNumber,
+  IsInt,
+  IsIn,
+  IsEnum,
+  IsArray,
+  IsUUID,
+  ArrayMaxSize,
+  Min,
+  Max,
+  MaxLength,
+} from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { toNumber } from '../../../common/transforms';
+import { parseCsv, toNumber } from '../../../common/transforms';
 import { Role } from '../../../common/decorators/roles.decorator';
 
 /**
@@ -13,6 +26,9 @@ export class CustomerFilterDto {
   // valid keys are not known at compile time. An unknown key simply matches nobody.
   @ApiPropertyOptional({ description: 'کلید سطح مشتری' })
   @IsOptional() @IsString() segment?: string;
+
+  /** Channel that brought the customer in (`users.acquisition_channel`); `unknown` for none. */
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(32) acquisitionChannel?: string;
 
   @ApiPropertyOptional({ description: 'حداقل مبلغ کل خرید' })
   @IsOptional() @Transform(toNumber) @IsNumber() minSpent?: number;
@@ -54,6 +70,19 @@ export class CustomerFilterDto {
 
   @ApiPropertyOptional({ description: 'نوع حیوان خانگی (dog/cat/bird/other)' })
   @IsOptional() @IsString() petType?: string;
+
+  // Tags narrow like every other filter here: a customer must carry ALL of the ids, not any of
+  // them. Filtering by id and not by name means renaming a tag never breaks a campaign's saved
+  // filter, which is stored as jsonb on sms_campaigns.
+  @ApiPropertyOptional({
+    description: 'شناسه‌ی تگ‌های مشتری (CSV) — مشتری باید همه‌ی آن‌ها را داشته باشد',
+  })
+  @IsOptional()
+  @Transform(parseCsv)
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsUUID('4', { each: true })
+  tagIds?: string[];
 
   @ApiPropertyOptional({ description: 'جست‌وجو در نام/موبایل' })
   @IsOptional() @IsString() search?: string;

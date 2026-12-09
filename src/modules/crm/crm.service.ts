@@ -6,6 +6,13 @@ import { Pet } from '../pets/entities/pet.entity';
 import { paginated } from '../../common/dto/paginated-result';
 import { CustomerFilterDto } from './dto/customer-filter.dto';
 import { RfmSegmentsService } from './rfm-segments.service';
+import {
+  CustomerTagsService,
+  CustomerTagSummary,
+} from './customer-tags.service';
+
+/** A customer row as the dashboard list receives it: the entity plus its tags. */
+export type TaggedCustomer = User & { tags: CustomerTagSummary[] };
 
 export interface RecipientUser {
   id: string;
@@ -24,6 +31,7 @@ export class CrmService {
     private readonly petRepo: Repository<Pet>,
     private readonly dataSource: DataSource,
     private readonly segmentsService: RfmSegmentsService,
+    private readonly tagsService: CustomerTagsService,
   ) {}
 
   /**
@@ -55,6 +63,11 @@ export class CrmService {
     const qb = this.userRepo.createQueryBuilder('u');
 
     if (filter.segment) qb.andWhere('u.rfmSegment = :seg', { seg: filter.segment });
+    if (filter.acquisitionChannel === 'unknown') {
+      qb.andWhere('u.acquisitionChannel IS NULL');
+    } else if (filter.acquisitionChannel) {
+      qb.andWhere('u.acquisitionChannel = :acq', { acq: filter.acquisitionChannel });
+    }
     if (filter.minSpent !== undefined)
       qb.andWhere('u.totalSpent >= :minSpent', { minSpent: filter.minSpent });
     if (filter.maxSpent !== undefined)
@@ -89,6 +102,15 @@ export class CrmService {
         'EXISTS (SELECT 1 FROM pets p WHERE p.user_id = u.id AND p.type = :pt)',
         { pt: filter.petType },
       );
+    // One EXISTS per tag, so the clauses compose as AND: the customer must carry all of the
+    // selected tags. Same shape as the petType filter above.
+    (filter.tagIds ?? []).forEach((tagId, i) => {
+      qb.andWhere(
+        `EXISTS (SELECT 1 FROM customer_tag_links l
+                  WHERE l.user_id = u.id AND l.tag_id = :tag${i})`,
+        { [`tag${i}`]: tagId },
+      );
+    });
     if (filter.search)
       qb.andWhere(
         '(u.firstName ILIKE :s OR u.lastName ILIKE :s OR u.phone ILIKE :s)',
@@ -98,7 +120,15 @@ export class CrmService {
     return qb;
   }
 
-  /** Paginated list of customers with RFM fields for the dashboard. */
+  /**
+   * Paginated list of customers with RFM fields and hand-applied tags, for the dashboard.
+   *
+   * Tags are fetched in a second query rather than joined in. A leftJoinAndSelect on a
+   * one-to-many forces TypeORM into its DISTINCT-subquery mode to keep skip/take honest, which
+   * is both slower and easy to break with the next ORDER BY change. Two plain queries stay
+   * predictable, and — more importantly — the tags land on a plain object here instead of on
+   * the User entity, so no other query can serialize them by accident.
+   */
   async getCustomers(filter: CustomerFilterDto) {
     const page = filter.page ?? 1;
     const limit = Math.min(filter.limit ?? 20, 100);
@@ -107,7 +137,13 @@ export class CrmService {
       .skip((page - 1) * limit)
       .take(limit);
     const [items, total] = await qb.getManyAndCount();
-    return paginated(items, total, page, limit);
+
+    const tagsByUser = await this.tagsService.mapByUsers(items.map((u) => u.id));
+    const data: TaggedCustomer[] = items.map((user) => ({
+      ...user,
+      tags: tagsByUser.get(user.id) ?? [],
+    }));
+    return paginated(data, total, page, limit);
   }
 
   /**

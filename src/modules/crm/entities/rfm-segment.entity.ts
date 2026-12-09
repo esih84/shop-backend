@@ -6,22 +6,14 @@ import {
   UpdateDateColumn,
   Index,
 } from "typeorm";
+import { CRM_COLORS, CrmColor } from "./crm-colors";
 
 /**
- * Colour tokens a segment may carry. Deliberately a token and not a Tailwind class: a class
- * string stored in the database is invisible to the Tailwind compiler, which would strip it
- * from the production bundle. The dashboard maps these to a static class table.
+ * Colour tokens a segment may carry. Re-exported from the shared CRM list so segments and
+ * customer tags always offer the same palette.
  */
-export const SEGMENT_COLORS = [
-  "primary",
-  "blue",
-  "green",
-  "cyan",
-  "amber",
-  "red",
-  "gray",
-] as const;
-export type SegmentColor = (typeof SEGMENT_COLORS)[number];
+export const SEGMENT_COLORS = CRM_COLORS;
+export type SegmentColor = CrmColor;
 
 /**
  * Roles the segmentation engine hands out itself rather than by matching rules.

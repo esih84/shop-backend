@@ -30,6 +30,17 @@ export interface CartLineAvailability {
   reason: 'missing' | 'inactive' | 'out_of_stock' | null;
 }
 
+/**
+ * Message for a line that cannot be added at the requested quantity. It never mentions the
+ * remaining count: the number is noise to the customer (and reads badly as "only 0 left"),
+ * while the stepper already caps them at what is orderable.
+ */
+function stockMessage(stock: number): string {
+  return stock <= 0
+    ? "این محصول در حال حاضر موجود نیست"
+    : "موجودی این محصول کمتر از تعداد درخواستی شماست";
+}
+
 @Injectable()
 export class CartService {
   constructor(
@@ -77,6 +88,7 @@ export class CartService {
    */
   async getCheckoutSnapshot(userId: string): Promise<{
     id: string;
+    warehouseId?:string;
     couponCode: string | null;
     discountAmount: number;
     items: { productId: string; quantity: number }[];
@@ -85,6 +97,7 @@ export class CartService {
       .createQueryBuilder("cart")
       .leftJoin("cart.items", "item")
       .select("cart.id", "cart_id")
+      .addSelect("cart.warehouseId", "warehouse_id")
       .addSelect("cart.couponCode", "coupon_code")
       .addSelect("cart.discountAmount", "discount_amount")
       .addSelect("item.productId", "product_id")
@@ -92,6 +105,7 @@ export class CartService {
       .where("cart.userId = :userId", { userId })
       .getRawMany<{
         cart_id: string;
+        warehouse_id?:string;
         coupon_code: string | null;
         discount_amount: string | number | null;
         product_id: string | null;
@@ -101,6 +115,7 @@ export class CartService {
     if (rows.length === 0) return null;
     return {
       id: rows[0].cart_id,
+      warehouseId:rows[0].warehouse_id,
       couponCode: rows[0].coupon_code,
       discountAmount: Number(rows[0].discount_amount ?? 0),
       // The left join yields one all-null item row for an empty cart.
@@ -108,6 +123,12 @@ export class CartService {
         .filter((r) => r.product_id != null)
         .map((r) => ({ productId: r.product_id!, quantity: Number(r.quantity) })),
     };
+  }
+
+  async selectWarehouse(userId:string, warehouseId:string) {
+    const cart=await this.getCartRow(userId);
+    await this.cartRepository.update(cart.id,{warehouseId});
+    return {warehouseId};
   }
 
   async getOrCreateCart(userId: string): Promise<Cart> {
@@ -154,7 +175,7 @@ export class CartService {
     });
     if (!product) throw new NotFoundException("محصول یافت نشد");
     if (product.stock < dto.quantity) {
-      throw new BadRequestException(`فقط ${product.stock} عدد در انبار موجود است`);
+      throw new BadRequestException(stockMessage(product.stock));
     }
 
     const cart = await this.getCartRow(user.id);
@@ -165,7 +186,7 @@ export class CartService {
     if (existingItem) {
       const newQty = existingItem.quantity + dto.quantity;
       if (product.stock < newQty) {
-        throw new BadRequestException(`فقط ${product.stock} عدد در انبار موجود است`);
+        throw new BadRequestException(stockMessage(product.stock));
       }
       await this.cartItemRepository.update(existingItem.id, {
         quantity: newQty,
@@ -287,9 +308,7 @@ export class CartService {
     if (!item) throw new NotFoundException("این کالا در سبد خرید یافت نشد");
 
     if (item.product && item.product.stock < dto.quantity) {
-      throw new BadRequestException(
-        `فقط ${item.product.stock} عدد در انبار موجود است`,
-      );
+      throw new BadRequestException(stockMessage(item.product.stock));
     }
 
     await this.cartItemRepository.update(itemId, { quantity: dto.quantity });

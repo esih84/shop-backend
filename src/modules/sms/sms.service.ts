@@ -1,5 +1,4 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import {
@@ -15,48 +14,28 @@ import {
 } from "./entities/sms-message.entity";
 import { CreateSmsTemplateDto, UpdateSmsTemplateDto } from "./dto/sms.dto";
 import { paginated } from "../../common/dto/paginated-result";
+import { IntegrationsService } from "../integrations/integrations.service";
+import {
+  DispatchResult,
+  isSmsProviderKey,
+  LookupTokens,
+  SmsAccountInfo,
+  SmsProvider,
+  SmsProviderKey,
+} from "./providers/sms-provider";
+import { KavenegarProvider } from "./providers/kavenegar.provider";
+import {
+  MelipayamakProvider,
+  parsePatterns,
+} from "./providers/melipayamak.provider";
 
-/** Kavenegar Lookup template name used for the post-payment purchase confirmation. */
+/** Template name used for the post-payment purchase confirmation. */
 export const PURCHASE_PAID_TEMPLATE = "purchase_paid";
 
-/** Kavenegar Lookup template name for the payment link of an admin-placed order. */
+/** Template name for the payment link of an admin-placed order. */
 export const PAYMENT_LINK_TEMPLATE = "payment_link";
 
-interface KavenegarLookupResponse {
-  return?: { status?: number; message?: string };
-  entries?: Array<{ messageid?: number; status?: number; statustext?: string }>;
-}
-
-interface DispatchResult {
-  ok: boolean;
-  providerMessageId?: string;
-  error?: string;
-  simulated?: boolean;
-}
-
-/**
- * Kavenegar Lookup tokens. token/token2/token3 must not contain spaces;
- * token10 allows up to 5 spaces and token20 up to 8. All are capped at 100 chars.
- */
-export interface LookupTokens {
-  token?: string;
-  token2?: string;
-  token3?: string;
-  token10?: string;
-  token20?: string;
-}
-
-/**
- * Node's fetch (undici) throws a generic "fetch failed" and hides the real reason
- * in `err.cause` (e.g. ETIMEDOUT/ENOTFOUND/ECONNREFUSED, or a TLS error). Surface
- * it so a network failure is distinguishable from a Kavenegar API rejection.
- */
-function describeFetchError(err: unknown): string {
-  const e = err as { message?: string; cause?: { code?: string; message?: string } };
-  const cause = e?.cause;
-  const detail = cause?.code ?? cause?.message;
-  return detail ? `${e.message} (${detail})` : (e?.message ?? String(err));
-}
+export type { LookupTokens, SmsAccountInfo };
 
 export interface SendOptions {
   userId?: string;
@@ -66,16 +45,20 @@ export interface SendOptions {
 }
 
 /**
- * Kavenegar SMS service. OTP uses the Lookup service; transactional and
- * promotional messages use the send service (dedicated SMS_SENDER line). If the key/line is not configured
- * the SMS is simulated and logged (development environment without a line).
+ * Sends through the SMS service chosen on the panel's «پیامک» tab (Kavenegar or
+ * Melipayamak; `SMS_PROVIDER` while unset). OTP and transactional messages are
+ * templated (Kavenegar Lookup / Melipayamak shared patterns); promotional ones
+ * are free text from the dedicated line. Each credential comes from the panel's
+ * «سرویس‌های جانبی» page, falling back to `.env`. Missing credentials simulate
+ * the SMS and log it (development environment without a line).
  */
 @Injectable()
 export class SmsService {
   private readonly logger = new Logger(SmsService.name);
+  private warnedBadProvider = false;
 
   constructor(
-    private readonly configService: ConfigService,
+    private readonly integrations: IntegrationsService,
     @InjectRepository(SmsTemplate)
     private readonly templateRepo: Repository<SmsTemplate>,
     @InjectRepository(SmsMessage)
@@ -86,81 +69,89 @@ export class SmsService {
   // Low-level sending
   // ---------------------------------------------------------------------------
 
-  /** Send a verification code (OTP) via the Kavenegar Lookup service. */
-  async sendOtp(phone: string, code: string): Promise<void> {
-    const template = this.configService.get<string>("app.smsTemplate");
-    if (!template) {
+  /** The provider in use. Read per send so a save on the panel applies at once. */
+  async activeProviderKey(): Promise<SmsProviderKey> {
+    const { values, sources } = await this.integrations.resolve("sms");
+    const key = String(values.provider ?? "");
+    if (isSmsProviderKey(key)) return key;
+    // The panel only saves enum values, so a bad value comes from SMS_PROVIDER in `.env`.
+    if (key && !this.warnedBadProvider) {
+      this.warnedBadProvider = true;
       this.logger.warn(
-        `SMS not configured (SMS_TEMPLATE missing). OTP for ${phone}: ${code}`,
+        `Unknown SMS provider "${key}" (${sources.provider}); sending with kavenegar. Allowed: ${Object.values(SmsProviderKey).join(", ")}`,
+      );
+    }
+    return SmsProviderKey.KAVENEGAR;
+  }
+
+  /** A provider built from its panel values, each falling back to `.env`. */
+  private async provider(key?: SmsProviderKey): Promise<SmsProvider> {
+    const which = key ?? (await this.activeProviderKey());
+    const { values } = await this.integrations.resolve(which);
+    const text = (field: string) => String(values[field] ?? "").trim();
+    if (which === SmsProviderKey.MELIPAYAMAK) {
+      return new MelipayamakProvider({
+        username: text("username"),
+        password: text("password"),
+        sender: text("sender"),
+        otpBodyId: text("otpBodyId"),
+        patterns: parsePatterns(text("patterns")),
+      });
+    }
+    return new KavenegarProvider({
+      apiKey: text("apiKey"),
+      sender: text("sender"),
+      otpTemplate: text("otpTemplate"),
+    });
+  }
+
+  /** Send a verification code (OTP) with the provider's login-code template. */
+  async sendOtp(phone: string, code: string): Promise<void> {
+    const provider = await this.provider();
+    if (!provider.otpTemplate) {
+      this.logger.warn(
+        `SMS not configured (${provider.label} login-code template missing in panel and .env). OTP for ${phone}: ${code}`,
       );
       return;
     }
 
-    const result = await this.sendLookup(phone, template, { token: code });
+    const result = await provider.sendTemplate(phone, provider.otpTemplate, {
+      token: code,
+    });
     if (result.simulated) {
       this.logger.warn(
-        `SMS not configured (SMS_API_KEY missing). OTP for ${phone}: ${code}`,
+        `SMS not configured (${provider.label} credentials missing in panel and .env). OTP for ${phone}: ${code}`,
       );
       return;
     }
     if (!result.ok) {
       this.logger.error(
-        `Kavenegar lookup failed for ${phone}: ${result.error}`,
+        `${provider.key} OTP failed for ${phone}: ${result.error}`,
       );
       throw new Error("ارسال پیامک تأیید ناموفق بود");
     }
     this.logger.log(
-      `OTP SMS sent to ${phone} (messageid=${result.providerMessageId})`,
+      `OTP SMS sent to ${phone} via ${provider.key} (messageid=${result.providerMessageId})`,
     );
   }
 
   /**
-   * Send a templated SMS via the Kavenegar Lookup service (no dedicated line required).
-   * Only non-empty tokens are sent so a template may reference just the ones it needs.
+   * Send a templated SMS (no dedicated line required). Only non-empty tokens
+   * are sent so a template may reference just the ones it needs.
    */
   async sendLookup(
     phone: string,
     template: string,
     tokens: LookupTokens,
   ): Promise<DispatchResult> {
-    const apiKey = this.configService.get<string>("app.smsApiKey");
-    if (!apiKey) {
+    const provider = await this.provider();
+    const result = await provider.sendTemplate(phone, template, tokens);
+    if (result.simulated) {
       this.logger.warn(
-        `SMS simulated (SMS_API_KEY missing) → ${phone}: template=${template} tokens=${JSON.stringify(tokens)}`,
+        `SMS simulated (${provider.label} credentials missing) → ${phone}: template=${template} tokens=${JSON.stringify(tokens)}`,
       );
-      return { ok: true, simulated: true, providerMessageId: "simulated" };
     }
-
-    let url =
-      `https://api.kavenegar.com/v1/${apiKey}/verify/lookup.json` +
-      `?receptor=${encodeURIComponent(phone)}` +
-      `&template=${encodeURIComponent(template)}`;
-    for (const [key, value] of Object.entries(tokens)) {
-      if (value) url += `&${key}=${encodeURIComponent(value)}`;
-    }
-
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        signal: AbortSignal.timeout(15000),
-      });
-      const body = (await response
-        .json()
-        .catch(() => ({}))) as KavenegarLookupResponse;
-      const status = body?.return?.status;
-      if (!response.ok || status !== 200) {
-        return {
-          ok: false,
-          error: `status=${status} message=${body?.return?.message}`,
-        };
-      }
-      return {
-        ok: true,
-        providerMessageId: String(body?.entries?.[0]?.messageid ?? ""),
-      };
-    } catch (err) {
-      return { ok: false, error: describeFetchError(err) };
-    }
+    return result;
   }
 
   /** Send a templated (Lookup) SMS and log it. `logBody` is the readable text stored for history. */
@@ -231,49 +222,28 @@ export class SmsService {
     return out;
   }
 
-  /** Send a free-text SMS via the Kavenegar send service (or simulate it). */
+  /** Send a free-text SMS from the dedicated line (or simulate it). */
   private async dispatch(
     phone: string,
     message: string,
   ): Promise<DispatchResult> {
-    const apiKey = this.configService.get<string>("app.smsApiKey");
-    const sender = this.configService.get<string>("app.smsSender");
-
-    if (!apiKey || !sender) {
+    const provider = await this.provider();
+    const result = await provider.sendText(phone, message);
+    if (result.simulated) {
       this.logger.warn(
-        `SMS simulated (SMS_API_KEY/SMS_SENDER missing) → ${phone}: ${message}`,
+        `SMS simulated (${provider.label} credentials/sender line missing) → ${phone}: ${message}`,
       );
-      return { ok: true, simulated: true, providerMessageId: "simulated" };
     }
+    return result;
+  }
 
-    const url =
-      `https://api.kavenegar.com/v1/${apiKey}/sms/send.json` +
-      `?receptor=${encodeURIComponent(phone)}` +
-      `&sender=${encodeURIComponent(sender)}` +
-      `&message=${encodeURIComponent(message)}`;
-
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        signal: AbortSignal.timeout(15000),
-      });
-      const body = (await response
-        .json()
-        .catch(() => ({}))) as KavenegarLookupResponse;
-      const status = body?.return?.status;
-      if (!response.ok || status !== 200) {
-        return {
-          ok: false,
-          error: `status=${status} message=${body?.return?.message}`,
-        };
-      }
-      return {
-        ok: true,
-        providerMessageId: String(body?.entries?.[0]?.messageid ?? ""),
-      };
-    } catch (err) {
-      return { ok: false, error: describeFetchError(err) };
-    }
+  /**
+   * Checks the configured credentials and returns the account's credit. `key`
+   * tests a provider before it is switched to; the active one otherwise.
+   */
+  async getAccountInfo(key?: SmsProviderKey): Promise<SmsAccountInfo> {
+    const provider = await this.provider(key);
+    return { ...(await provider.accountInfo()), provider: provider.key };
   }
 
   /** Send an SMS and log it. */
@@ -418,9 +388,9 @@ export class SmsService {
       });
     }
 
-    // Transactional templates go through Lookup (no dedicated line needed); the
-    // Kavenegar template name is the order status (or the purchase-paid constant),
-    // and tokens follow the template's own field→slot map.
+    // Transactional templates are sent templated (no dedicated line needed); the
+    // template name is the order status (or the purchase-paid constant), and
+    // tokens follow the template's own field→slot map.
     const lookupTemplate =
       template.event === SmsEvent.PURCHASE_PAID
         ? PURCHASE_PAID_TEMPLATE

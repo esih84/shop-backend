@@ -15,7 +15,7 @@ import { memoryStorage } from "multer";
 import { ApiBearerAuth, ApiTags, ApiConsumes } from "@nestjs/swagger";
 import { BannersService } from "./banners.service";
 import type { BannerImageFiles } from "./banners.service";
-import { CreateBannerDto } from "./dto/banner.dto";
+import { CreateBannerDto, UpdateBannerDto } from "./dto/banner.dto";
 import { Roles, Role } from "../../common/decorators/roles.decorator";
 import { Public } from "../../common/decorators/public.decorator";
 import { PaginationDto } from "../../common/dto/pagination.dto";
@@ -71,7 +71,7 @@ export class BannersController {
   @UseInterceptors(bannerImageFields)
   update(
     @Param("id") id: string,
-    @Body() dto: Partial<CreateBannerDto>,
+    @Body() dto: UpdateBannerDto,
     @UploadedFiles() files?: BannerImageFiles,
   ) {
     return this.bannersService.update(id, dto, files);

@@ -1,6 +1,7 @@
 import { getMetadataArgsStorage } from 'typeorm';
 import { computeOrderProfit } from './order-profit.util';
 import { OrderItem } from './entities/order-item.entity';
+import { Order } from './entities/order.entity';
 import { Product } from '../products/entities/product.entity';
 
 type Line = Pick<OrderItem, 'unitPrice' | 'quantity' | 'unitPurchasePrice'>;
@@ -38,18 +39,24 @@ describe('computeOrderProfit', () => {
     expect(profit.net).toBe(50_000);
   });
 
-  it('reports an unknown net profit while any line has no cost snapshot', () => {
+  it('keeps the costed lines of a partially costed order, with their share of the discount', () => {
     const items = [line(100_000, 1, 60_000), line(50_000, 2, null)];
 
     const profit = computeOrderProfit(items, 10_000);
 
-    // The costed line still contributes its gross...
     expect(profit.gross).toBe(40_000);
-    // ...but the discount cannot be taken out of a partial gross.
-    expect(profit.net).toBeNull();
+    // The costed line is half of the 200,000 order, so it carries half of the discount.
+    expect(profit.net).toBe(35_000);
     expect(profit.fullyCosted).toBe(false);
     expect(profit.itemsWithoutCost).toBe(1);
     expect(items[1]).toMatchObject({ unitProfit: null, totalProfit: null });
+  });
+
+  it('reports an unknown net profit when no line is costed', () => {
+    const profit = computeOrderProfit([line(50_000, 2, null)], 10_000);
+
+    expect(profit.gross).toBe(0);
+    expect(profit.net).toBeNull();
   });
 
   it('treats a zero cost as known, not as missing', () => {
@@ -86,7 +93,7 @@ describe('computeOrderProfit', () => {
 });
 
 /**
- * The cost price and the profit derived from it are admin-only, and the product and order
+ * The cost price, the profit derived from it and the internal order note are admin-only, and the product and order
  * endpoints return raw entities with no serializer in between. `select: false` is the whole
  * defence: it keeps both columns out of every default read, so the storefront cannot receive
  * them even from an endpoint written later. Dropping it would leak silently.
@@ -103,5 +110,9 @@ describe('cost columns are hidden by default', () => {
 
   it('never selects OrderItem.unitPurchasePrice by default', () => {
     expect(columnOptions(OrderItem, 'unitPurchasePrice')?.select).toBe(false);
+  });
+
+  it('never selects Order.adminNote by default', () => {
+    expect(columnOptions(Order, 'adminNote')?.select).toBe(false);
   });
 });

@@ -1,5 +1,14 @@
 import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { IntegrationsService } from "../integrations/integrations.service";
+import { ZARINPAL_ENDPOINTS, ZarinpalMode } from "../../config/zarinpal.config";
+
+interface ZarinpalSettings {
+  merchantId: string;
+  requestUrl: string;
+  verifyUrl: string;
+  gatewayUrl: string;
+}
 
 interface ZarinpalRequestResponse {
   data?: { code?: number; authority?: string; message?: string } | null;
@@ -12,17 +21,36 @@ interface ZarinpalVerifyResponse {
 }
 
 /**
- * Communicates with the Zarinpal REST API (sandbox) using native fetch — following the SmsService pattern.
+ * Communicates with the Zarinpal REST API using native fetch — following the SmsService pattern.
+ * The merchant id and mode come from the panel («سرویس‌های جانبی»), each falling back to `.env`.
  * The input amount is in "Toman" and is converted to Rial when sent.
  */
 @Injectable()
 export class ZarinpalService {
   private readonly logger = new Logger(ZarinpalService.name);
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    private readonly integrations: IntegrationsService,
+  ) {}
 
-  private get merchantId(): string {
-    return this.config.get<string>("zarinpal.merchantId") ?? "";
+  /**
+   * Read per call so a save in the panel applies to the next payment. A mode
+   * chosen in the panel picks the official endpoints; otherwise the `.env`
+   * URLs are kept as they are (they may point somewhere custom).
+   */
+  private async settings(): Promise<ZarinpalSettings> {
+    const { values, sources } = await this.integrations.resolve("zarinpal");
+    const merchantId = String(values.merchantId ?? "");
+    if (sources.mode === "panel") {
+      return { merchantId, ...ZARINPAL_ENDPOINTS[values.mode as ZarinpalMode] };
+    }
+    return {
+      merchantId,
+      requestUrl: this.config.get<string>("zarinpal.requestUrl")!,
+      verifyUrl: this.config.get<string>("zarinpal.verifyUrl")!,
+      gatewayUrl: this.config.get<string>("zarinpal.gatewayUrl")!,
+    };
   }
 
   /** Abort signal so a silent gateway fails fast instead of holding the checkout request open. */
@@ -39,11 +67,10 @@ export class ZarinpalService {
     mobile?: string;
     email?: string;
   }): Promise<{ authority: string; gatewayUrl: string }> {
-    const requestUrl = this.config.get<string>("zarinpal.requestUrl")!;
-    const gatewayUrl = this.config.get<string>("zarinpal.gatewayUrl")!;
+    const { merchantId, requestUrl, gatewayUrl } = await this.settings();
 
     const body = {
-      merchant_id: this.merchantId,
+      merchant_id: merchantId,
       amount: Math.round(params.amount * 10), // Toman → Rial
       description: params.description,
       callback_url: params.callbackUrl,
@@ -91,10 +118,10 @@ export class ZarinpalService {
     authority: string;
     amount: number;
   }): Promise<{ ok: boolean; refId?: string; code?: number }> {
-    const verifyUrl = this.config.get<string>("zarinpal.verifyUrl")!;
+    const { merchantId, verifyUrl } = await this.settings();
 
     const body = {
-      merchant_id: this.merchantId,
+      merchant_id: merchantId,
       amount: Math.round(params.amount * 10), // Toman → Rial
       authority: params.authority,
     };

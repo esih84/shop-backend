@@ -7,6 +7,7 @@ import {
   Body,
   Param,
   Query,
+  ParseEnumPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { SmsService } from './sms.service';
@@ -19,6 +20,7 @@ import {
   PreviewCampaignDto,
 } from './dto/sms.dto';
 import { Roles, Role } from '../../common/decorators/roles.decorator';
+import { SmsProviderKey } from './providers/sms-provider';
 
 @ApiTags('sms')
 @ApiBearerAuth('access-token')
@@ -61,6 +63,18 @@ export class SmsController {
   @ApiOperation({ summary: 'ارسال آزمایشی یک قالب به یک شماره (admin)' })
   sendTest(@Body() dto: SendTestSmsDto) {
     return this.smsService.sendTest(dto.templateId, dto.phone);
+  }
+
+  @Get('account')
+  @ApiOperation({
+    summary:
+      'تست اتصال سرویس پیامک (فعلی یا ?provider=) با اطلاعات پنل یا .env و اعتبار باقی‌مانده (admin)',
+  })
+  getAccount(
+    @Query('provider', new ParseEnumPipe(SmsProviderKey, { optional: true }))
+    provider?: SmsProviderKey,
+  ) {
+    return this.smsService.getAccountInfo(provider);
   }
 
   // ---- Stats/logs ----

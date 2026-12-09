@@ -1,3 +1,4 @@
+import { PetType } from '../../pets/entities/pet.entity';
 import {
   IsArray,
   ArrayNotEmpty,
@@ -10,12 +11,18 @@ import {
   Matches,
   Min,
   ValidateNested,
+  ValidateIf,
   IsNotEmpty,
+  IsIn,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod } from '../../payment/entities/payment.entity';
 import { ShippingAddressSnapshot } from '../entities/order.entity';
+import {
+  MANUAL_ORDER_CHANNELS,
+  type ManualOrderChannel,
+} from '../../../common/contracts/attribution.contract';
 
 /** One line of an admin-placed order. */
 export class ManualOrderItemDto {
@@ -66,16 +73,21 @@ export class ManualShippingAddressDto implements ShippingAddressSnapshot {
   @ApiProperty() @IsString() @IsNotEmpty() firstName: string;
   @ApiProperty() @IsString() @IsNotEmpty() lastName: string;
   @ApiProperty() @IsString() @IsNotEmpty() city: string;
-  @ApiProperty() @IsString() @IsNotEmpty() address: string;
-  @ApiProperty() @IsString() @IsNotEmpty() plaque: string;
+  /** Required unless the shipping method skips the address (checked in OrdersService). */
+  @ApiPropertyOptional() @IsOptional() @IsString() address?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() plaque?: string;
 
   @ApiPropertyOptional({ example: '9185743561' })
-  @IsOptional()
+  @ValidateIf((o: ManualShippingAddressDto) => !!o.postalCode)
   @Matches(/^\d{10}$/, { message: 'کد پستی باید ۱۰ رقم باشد' })
   postalCode?: string;
 
   @ApiPropertyOptional() @IsOptional() @IsString() province?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() petName?: string;
+  @ApiPropertyOptional({ enum: PetType, description: 'Optional pet type picked next to the pet name at checkout' })
+  @IsOptional()
+  @IsEnum(PetType)
+  petType?: PetType;
   @ApiPropertyOptional() @IsOptional() @IsString() note?: string;
 }
 
@@ -102,6 +114,8 @@ export class ManualOrderPaymentDto {
 }
 
 export class CreateManualOrderDto {
+  @IsOptional() @IsUUID() warehouseId?:string;
+
   @ApiProperty({ type: ManualOrderCustomerDto })
   @ValidateNested()
   @Type(() => ManualOrderCustomerDto)
@@ -137,6 +151,12 @@ export class CreateManualOrderDto {
 
   /** Internal note (where the order came from, what was agreed). Never shown to the customer. */
   @ApiPropertyOptional() @IsOptional() @IsString() adminNote?: string;
+
+  /** How the customer reached the shop (phone, Instagram DM, ...). Defaults to `manual`. */
+  @ApiPropertyOptional({ enum: MANUAL_ORDER_CHANNELS, default: 'manual' })
+  @IsOptional()
+  @IsIn(MANUAL_ORDER_CHANNELS)
+  channel?: ManualOrderChannel;
 
   @ApiProperty({ type: ManualOrderPaymentDto })
   @ValidateNested()

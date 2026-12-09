@@ -4,6 +4,11 @@ import { Repository } from 'typeorm';
 import { Brand } from './entities/brand.entity';
 import { CreateBrandDto } from './dto/create-brand.dto';
 import { UploadService } from '../upload/upload.service';
+import { StorefrontRevalidateService } from '../../common/services/storefront-revalidate.service';
+
+/** The storefronts' cache tags for the brand list and one brand (features/brand/brand-api.ts). */
+export const BRANDS_TAG = 'brands';
+export const brandTag = (slug: string) => `brand:${slug}`;
 
 @Injectable()
 export class BrandsService {
@@ -11,7 +16,17 @@ export class BrandsService {
     @InjectRepository(Brand)
     private readonly brandRepository: Repository<Brand>,
     private readonly uploadService: UploadService,
+    private readonly storefront: StorefrontRevalidateService,
   ) {}
+
+  /**
+   * Makes the storefront drop its cached brand list, so a change in the panel (the home page
+   * switch, the logo, the order) shows at once instead of after the 5-minute refresh. Not
+   * awaited: a storefront that cannot be reached only delays the change, it never fails a save.
+   */
+  private refreshStorefront(...slugs: string[]): void {
+    void this.storefront.revalidateMany([BRANDS_TAG, ...slugs.map(brandTag)]);
+  }
 
   async create(
     dto: CreateBrandDto,
@@ -22,7 +37,9 @@ export class BrandsService {
       const urls = await this.uploadService.uploadImage(image, 'brands');
       brand.imageUrl = urls.large;
     }
-    return this.brandRepository.save(brand);
+    const saved = await this.brandRepository.save(brand);
+    this.refreshStorefront(saved.slug);
+    return saved;
   }
 
   async findAll(): Promise<Brand[]> {
@@ -48,17 +65,20 @@ export class BrandsService {
     dto: Partial<CreateBrandDto>,
     image?: Express.Multer.File,
   ): Promise<Brand> {
-    await this.findById(id);
+    const before = await this.findById(id);
     if (image) {
       const urls = await this.uploadService.uploadImage(image, 'brands');
       dto.imageUrl = urls.large;
     }
     await this.brandRepository.update(id, dto);
-    return this.findById(id);
+    const after = await this.findById(id);
+    this.refreshStorefront(before.slug, after.slug);
+    return after;
   }
 
   async remove(id: string): Promise<void> {
     const brand = await this.findById(id);
     await this.brandRepository.remove(brand);
+    this.refreshStorefront(brand.slug);
   }
 }

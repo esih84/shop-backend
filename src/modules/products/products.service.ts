@@ -1,3 +1,4 @@
+import { rejectAggregateStock } from "../inventory/inventory-mode";
 import {
   Injectable,
   NotFoundException,
@@ -6,10 +7,11 @@ import {
 } from "@nestjs/common";
 import { Workbook } from "exceljs";
 import { InjectRepository } from "@nestjs/typeorm";
-import { In, Repository, SelectQueryBuilder } from "typeorm";
+import { In, IsNull, Repository, SelectQueryBuilder } from "typeorm";
 import { createHash } from "crypto";
 import { Cache, CACHE_MANAGER } from "@nestjs/cache-manager";
 import { Inject } from "@nestjs/common";
+import { CollectionProduct } from "../collections/entities/collection-product.entity";
 import { Product } from "./entities/product.entity";
 import { ProductImage } from "./entities/product-image.entity";
 import { ProductAttribute } from "./entities/product-attribute.entity";
@@ -23,12 +25,22 @@ import {
   type SearchTerms,
 } from "./product-search.util";
 import { Category } from "../categories/entities/category.entity";
+import { Brand } from "../brands/entities/brand.entity";
 import {
   CreateProductDto,
   CreateDiscountDto,
   FilterProductsDto,
 } from "./dto/product.dto";
+import {
+  BULK_MAX_PRODUCTS,
+  BulkProductAction,
+  BulkProductsDto,
+  type BulkProductsResult,
+} from "./dto/bulk-products.dto";
 import { UploadService } from "../upload/upload.service";
+import { AuditLogService } from "../audit-log/audit-log.service";
+import { StorefrontRevalidateService } from "../../common/services/storefront-revalidate.service";
+import { diffFields } from "../audit-log/audit-diff";
 import {
   paginated,
   type PaginatedResult,
@@ -129,6 +141,8 @@ export class ProductsService {
     @Inject(CACHE_MANAGER)
     private readonly cacheManager: Cache,
     private readonly uploadService: UploadService,
+    private readonly auditLog: AuditLogService,
+    private readonly storefront: StorefrontRevalidateService,
   ) {}
 
   /**
@@ -262,6 +276,7 @@ export class ProductsService {
     dto: CreateProductDto,
     files?: Express.Multer.File[],
   ): Promise<Product> {
+    rejectAggregateStock(dto.stock);
     const {
       images: _ignored,
       attributes,
@@ -288,7 +303,20 @@ export class ProductsService {
       await this.productRepository.update(saved.id, { categoryId: primary });
     }
     await this.invalidateCache();
-    return this.findByIdAdmin(saved.id);
+    const created = await this.findByIdAdmin(saved.id);
+    this.auditLog.record({
+      action: "product.create",
+      entityType: "product",
+      entityId: created.id,
+      entityLabel: created.name,
+      meta: {
+        basePrice: Number(created.basePrice),
+        purchasePrice: created.purchasePrice ?? null,
+        stock: created.stock,
+        isActive: created.isActive,
+      },
+    });
+    return created;
   }
 
   /**
@@ -303,6 +331,7 @@ export class ProductsService {
     if (!ws) throw new BadRequestException("فایل اکسل هیچ شیتی ندارد");
 
     const colMap = this.mapExcelColumns(ws.getRow(1));
+    rejectAggregateStock(colMap.stock);
     if (colMap.name === undefined)
       throw new BadRequestException(
         "ستون نام کالا در اکسل پیدا نشد (مثلاً «اسم کالا» یا «نام»)",
@@ -403,6 +432,16 @@ export class ProductsService {
 
     if (toCreate.length) await this.productRepository.save(toCreate);
     await this.invalidateCache();
+    this.auditLog.record({
+      action: "product.import",
+      entityType: "product",
+      meta: {
+        total: result.total,
+        created: result.created,
+        skipped: result.skipped,
+        errors: result.errors.length,
+      },
+    });
     return result;
   }
 
@@ -711,7 +750,7 @@ export class ProductsService {
    * Retires every cached list page at once by moving the version stamp. A timestamp rather than an
    * increment, so two concurrent mutations cannot read-modify-write their way back to a stale value.
    */
-  private async bumpListVersion(): Promise<void> {
+  async bumpListVersion(): Promise<void> {
     await this.cacheManager.set(
       LIST_VERSION_KEY,
       Date.now(),
@@ -962,14 +1001,30 @@ export class ProductsService {
     const links = await this.relatedRepository.find({
       where: { productId },
       order: { order: "ASC" },
-      take: Math.min(limit, 50),
     });
-    if (!links.length) {
-      await this.cacheManager.set(cacheKey, [], LIST_CACHE_TTL_MS);
-      return [];
+    let cards = await this.findCardsByIds(links.map((link) => link.relatedProductId));
+    if (!cards.length) {
+      const defaults = await this.productRepository.manager.find(CollectionProduct, {
+        where: { collection: { isRelatedDefault: true, isActive: true } },
+        order: { order: "ASC" },
+      });
+      cards = await this.findCardsByIds(
+        defaults.map((item) => item.productId).filter((id) => id !== productId),
+      );
     }
+    const ordered = cards.slice(0, Math.min(limit, 100));
 
-    const ids = links.map((link) => link.relatedProductId);
+    await this.cacheManager.set(cacheKey, ordered, LIST_CACHE_TTL_MS);
+    return ordered;
+  }
+
+  /**
+   * Card projections (with their live price) for an admin-curated list of product ids, in the
+   * order given. Inactive or deleted products are dropped. Shared by the related products and the
+   * home collections, so every curated strip prices its cards exactly like the product list.
+   */
+  async findCardsByIds(ids: string[]): Promise<Product[]> {
+    if (!ids.length) return [];
     const items = await this.buildCardQuery(false)
       .whereInIds(ids)
       .andWhere("p.isActive = true")
@@ -978,18 +1033,16 @@ export class ProductsService {
 
     // Restore the curated order (and drop anything that was filtered out as inactive).
     const byId = new Map(items.map((p) => [p.id, p]));
-    const ordered = ids
-      .map((id) => byId.get(id))
-      .filter((p): p is Product => !!p);
-
-    await this.cacheManager.set(cacheKey, ordered, LIST_CACHE_TTL_MS);
-    return ordered;
+    return ids.map((id) => byId.get(id)).filter((p): p is Product => !!p);
   }
 
   async findBySlug(identifier: string): Promise<Product> {
     const cacheKey = `product:slug:${identifier}`;
     const cached = await this.cacheManager.get<Product>(cacheKey);
-    if (cached) return cached;
+    // The discount is recomputed on every read: the entry lives an hour, and a scheduled discount
+    // that starts or ends inside that hour would otherwise show the wrong price. The cached
+    // product carries all its discounts, so this is a cheap loop, not a query.
+    if (cached) return this.applyDiscount(cached);
 
     const relations = {
       category: true,
@@ -1084,8 +1137,20 @@ export class ProductsService {
     dto: Partial<CreateProductDto>,
     files?: Express.Multer.File[],
   ): Promise<Product> {
+    rejectAggregateStock(dto.stock);
     id = id.trim();
-    const existing = await this.findById(id);
+    // The cost price is a select:false column; it is read alongside (not after) the product and
+    // only when the request edits it, so the activity log can show its previous value.
+    const [existing, previousCost] = await Promise.all([
+      this.findById(id),
+      dto.purchasePrice !== undefined
+        ? this.productRepository
+            .createQueryBuilder("p")
+            .select("p.purchasePrice", "purchasePrice")
+            .where("p.id = :id", { id })
+            .getRawOne<{ purchasePrice: string | null }>()
+        : undefined,
+    ]);
     // Only scalar columns are passed to update; relations are managed separately.
     // Fields not sent (undefined/null) or empty strings are ignored so
     // the product's previous value is kept (instead of overwriting with an empty value).
@@ -1132,6 +1197,11 @@ export class ProductsService {
     const updated = await this.findByIdAdmin(id);
     // The cache for the old and new slug (and id) must be cleared because findBySlug caches with both
     await this.invalidateCache(existing, updated);
+    this.recordProductUpdate(existing, previousCost?.purchasePrice, patch, updated, {
+      attributes,
+      relatedProductIds,
+      imagesAdded: files?.length ?? 0,
+    });
     return updated;
   }
 
@@ -1139,6 +1209,75 @@ export class ProductsService {
     const product = await this.findById(id);
     await this.productRepository.remove(product);
     await this.invalidateCache(product);
+    this.auditLog.record({
+      action: "product.delete",
+      entityType: "product",
+      entityId: id,
+      entityLabel: product.name,
+      meta: { sku: product.sku ?? null, basePrice: Number(product.basePrice) },
+    });
+  }
+
+  /**
+   * Activity-log entry of a product edit, built only from data the update already loaded:
+   * scalar fields as before/after pairs, categories by name, attributes and related products as
+   * a changed flag.
+   */
+  private recordProductUpdate(
+    existing: Product,
+    previousCost: string | null | undefined,
+    patch: Record<string, unknown>,
+    updated: Product,
+    extra: {
+      attributes?: { key: string; value: string }[];
+      relatedProductIds?: string[];
+      imagesAdded: number;
+    },
+  ): void {
+    const before = {
+      ...existing,
+      purchasePrice: previousCost == null ? null : Number(previousCost),
+    };
+    const changes = diffFields(before, patch, Object.keys(patch), {
+      textFields: ["description"],
+    });
+
+    const names = (cats?: Category[]) =>
+      (cats ?? []).map((c) => c.name).sort();
+    const beforeCats = names(existing.categories);
+    const afterCats = names(updated.categories);
+    if (beforeCats.join("|") !== afterCats.join("|")) {
+      changes.categories = { from: beforeCats, to: afterCats };
+    }
+
+    if (extra.attributes !== undefined) {
+      const flat = (list: { key: string; value: string }[]) =>
+        list
+          .filter((a) => a.key && a.value)
+          .map((a) => `${a.key}=${a.value}`)
+          .sort()
+          .join("|");
+      if (flat(existing.attributes ?? []) !== flat(extra.attributes)) {
+        changes.attributes = { changed: true };
+      }
+    }
+    if (extra.relatedProductIds !== undefined) {
+      const beforeRelated = (existing.relatedLinks ?? [])
+        .map((l) => l.relatedProductId)
+        .join("|");
+      if (beforeRelated !== extra.relatedProductIds.join("|")) {
+        changes.relatedProducts = { changed: true };
+      }
+    }
+
+    this.auditLog.record({
+      action: "product.update",
+      entityType: "product",
+      entityId: updated.id,
+      entityLabel: updated.name,
+      changes,
+      meta: extra.imagesAdded ? { imagesAdded: extra.imagesAdded } : null,
+    });
   }
 
   /** Add a discount to the product. The updated product (with effective price) is returned. */
@@ -1159,6 +1298,19 @@ export class ProductsService {
     await this.discountRepository.save(discount);
     const updated = await this.findById(productId);
     await this.invalidateCache(updated);
+    this.auditLog.record({
+      action: "product.discount_add",
+      entityType: "product",
+      entityId: product.id,
+      entityLabel: product.name,
+      meta: {
+        type: dto.type,
+        value: dto.value,
+        startDate: dto.startDate,
+        endDate: dto.endDate,
+        isActive: dto.isActive ?? true,
+      },
+    });
     return updated;
   }
 
@@ -1175,6 +1327,18 @@ export class ProductsService {
     await this.discountRepository.remove(discount);
     const updated = await this.findById(productId);
     await this.invalidateCache(updated);
+    this.auditLog.record({
+      action: "product.discount_remove",
+      entityType: "product",
+      entityId: productId,
+      entityLabel: updated.name,
+      meta: {
+        type: discount.type,
+        value: Number(discount.value),
+        startDate: discount.startDate,
+        endDate: discount.endDate,
+      },
+    });
     return updated;
   }
 
@@ -1235,14 +1399,208 @@ export class ProductsService {
    * product, the slug and id keys (both variants findBySlug caches with) and, if the slug changed,
    * the previous value are removed.
    */
+  /**
+   * Every product id matching the filter — what "select all results" in the admin table needs, so
+   * a bulk action can reach past the page in front of the admin. Reuses the list's own predicates
+   * and ordering, and is capped: one click must not be able to ask for an unbounded set.
+   */
+  async listIds(
+    filter: FilterProductsDto,
+  ): Promise<{ ids: string[]; total: number }> {
+    const countQb = this.productRepository
+      .createQueryBuilder("p")
+      .select("COUNT(1)", "count");
+    this.applyListFilters(countQb, filter, true);
+
+    const idQb = this.productRepository
+      .createQueryBuilder("p")
+      .select("p.id", "id")
+      .limit(BULK_MAX_PRODUCTS);
+    this.applyListFilters(idQb, filter, true);
+    this.applyListOrder(idQb, filter);
+
+    const [countRow, rows] = await Promise.all([
+      countQb.getRawOne<{ count: string }>(),
+      idQb.getRawMany<{ id: string }>(),
+    ]);
+    return {
+      ids: rows.map((row) => row.id),
+      total: Number(countRow?.count ?? 0),
+    };
+  }
+
+  /**
+   * One action applied to many products at once. Ids that no longer exist — or that could not be
+   * deleted — come back in `skipped` rather than failing the whole call, so a stale selection
+   * never costs the admin the rest of the batch.
+   */
+  async bulkUpdate(dto: BulkProductsDto): Promise<BulkProductsResult> {
+    if (dto.action === BulkProductAction.SET_STOCK) rejectAggregateStock(dto.stock);
+    const ids = [...new Set(dto.ids)];
+    const products = await this.productRepository.find({
+      where: { id: In(ids) },
+      select: { id: true, slug: true, name: true },
+    });
+    const found = new Set(products.map((product) => product.id));
+    const skipped = ids
+      .filter((id) => !found.has(id))
+      .map((id) => ({ id, reason: "محصول یافت نشد" }));
+    const targets = products.map((product) => product.id);
+
+    if (dto.action === BulkProductAction.DELETE) {
+      // Deleting goes one product at a time: `remove` also drops the images and writes its own
+      // log entry, and one product still referenced by a past order must not abort the rest.
+      let deleted = 0;
+      for (const product of products) {
+        try {
+          await this.remove(product.id);
+          deleted++;
+        } catch (error) {
+          skipped.push({ id: product.id, reason: this.deleteFailure(error) });
+        }
+      }
+      this.recordBulk(dto, deleted, targets);
+      return { requested: ids.length, affected: deleted, skipped };
+    }
+
+    if (!targets.length) return { requested: ids.length, affected: 0, skipped };
+
+    let affected = 0;
+    await this.productRepository.manager.transaction(async (manager) => {
+      switch (dto.action) {
+        case BulkProductAction.SET_STOCK: {
+          const res = await manager.update(
+            Product,
+            { id: In(targets) },
+            { stock: dto.stock },
+          );
+          affected = res.affected ?? targets.length;
+          break;
+        }
+        case BulkProductAction.SET_ACTIVE: {
+          const res = await manager.update(
+            Product,
+            { id: In(targets) },
+            { isActive: dto.isActive },
+          );
+          affected = res.affected ?? targets.length;
+          break;
+        }
+        case BulkProductAction.SET_BRAND: {
+          const brand = await manager.findOneBy(Brand, { id: dto.brandId! });
+          if (!brand) throw new NotFoundException("برند یافت نشد");
+          const res = await manager.update(
+            Product,
+            { id: In(targets) },
+            { brandId: dto.brandId },
+          );
+          affected = res.affected ?? targets.length;
+          break;
+        }
+        case BulkProductAction.ADD_CATEGORY: {
+          const category = await manager.findOneBy(Category, {
+            id: dto.categoryId!,
+          });
+          if (!category) throw new NotFoundException("دسته‌بندی یافت نشد");
+          // Added to the multi-category set without removing the links a product already has: a
+          // bulk edit must not silently drop assignments the admin cannot see from the table.
+          // Pairs that are already there are left alone rather than re-inserted.
+          await manager.query(
+            `INSERT INTO product_categories (product_id, category_id)
+             SELECT unnest($1::uuid[]), $2::uuid
+             ON CONFLICT DO NOTHING`,
+            [targets, dto.categoryId],
+          );
+          // The primary category is only filled in where there is none, for the same reason.
+          await manager.update(
+            Product,
+            { id: In(targets), categoryId: IsNull() },
+            { categoryId: dto.categoryId },
+          );
+          affected = targets.length;
+          break;
+        }
+        case BulkProductAction.SET_DISCOUNT: {
+          const discount = dto.discount!;
+          // The new discount replaces whatever each product had: computeEffectivePrice picks the
+          // deepest live one, so leaving the old rows would make the bulk price unpredictable.
+          await manager.delete(Discount, { productId: In(targets) });
+          await manager.insert(
+            Discount,
+            targets.map((productId) => ({
+              productId,
+              type: discount.type,
+              value: discount.value,
+              startDate: new Date(discount.startDate),
+              endDate: new Date(discount.endDate),
+              isActive: discount.isActive ?? true,
+            })),
+          );
+          affected = targets.length;
+          break;
+        }
+        case BulkProductAction.CLEAR_DISCOUNT: {
+          await manager.delete(Discount, { productId: In(targets) });
+          // Counted in products, not in the discount rows that happened to be there.
+          affected = targets.length;
+          break;
+        }
+      }
+    });
+
+    await this.invalidateCache(...products);
+    this.recordBulk(dto, affected, targets);
+    return { requested: ids.length, affected, skipped };
+  }
+
+  /** One activity-log entry per bulk call — a row per product would bury everything else. */
+  private recordBulk(
+    dto: BulkProductsDto,
+    affected: number,
+    ids: string[],
+  ): void {
+    const { ids: _ids, action, ...payload } = dto;
+    this.auditLog.record({
+      action: `product.bulk_${action}`,
+      entityType: "product",
+      meta: { count: affected, ids: ids.slice(0, 50), ...payload },
+    });
+  }
+
+  /** Why a product in a bulk delete could not go — the common case is a past order using it. */
+  private deleteFailure(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/foreign key|violates|constraint/i.test(message))
+      return "در سفارش‌های ثبت‌شده استفاده شده است";
+    return "حذف نشد";
+  }
+
+  /**
+   * For stock changes made outside this module (an order reserving stock, or an unpaid order
+   * giving it back): the cached product and the storefront page would otherwise keep showing the
+   * old stock until they expire.
+   */
+  async invalidateProductsById(ids: string[]): Promise<void> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return;
+    const products = await this.productRepository.find({
+      where: { id: In(unique) },
+      select: { id: true, slug: true },
+    });
+    await this.invalidateCache(...products);
+  }
+
   private async invalidateCache(
     ...products: { id: string; slug: string }[]
   ): Promise<void> {
     const keys = new Set<string>();
+    const storefrontTags = new Set<string>(["products"]);
     for (const product of products) {
       if (!product) continue;
       keys.add(`product:slug:${product.id}`);
       keys.add(`product:slug:${product.slug}`);
+      // Same tag the storefront's getProductBySlug uses; the old slug is included after a rename.
+      storefrontTags.add(`product:${product.slug}`);
     }
     await Promise.all([
       // Cached list pages are keyed per filter permutation, so they are retired by version
@@ -1250,5 +1608,8 @@ export class ProductsService {
       this.bumpListVersion(),
       ...[...keys].map((key) => this.cacheManager.del(key)),
     ]);
+    // Only after Redis is cleared, so the storefront re-renders from fresh data. Not awaited:
+    // the write is done either way, and the storefront may be slow or down.
+    void this.storefront.revalidateMany([...storefrontTags]);
   }
 }

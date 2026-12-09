@@ -9,12 +9,14 @@ type ProfitInput = Pick<OrderItem, 'unitPrice' | 'quantity' | 'unitPurchasePrice
  *
  * A line contributes only when it carries a cost snapshot. Lines without one (products with no
  * recorded cost, and every order placed before the cost column existed) are counted as unknown
- * rather than as pure profit.
+ * rather than as pure profit, and they never hide the profit of the costed lines next to them.
  *
- * The order-level discount (coupon + redeemed points) is never spread over the lines, so it can
- * only be subtracted from the order as a whole — and only when every line is costed. Taking the
- * full discount out of a partial gross would understate the profit by an unknown amount, so a
- * partially costed order reports `net: null` instead of a misleading number.
+ * The order-level discount (coupon + redeemed points) is spread over the lines in proportion to
+ * their price, and only the costed lines' share is taken out of the gross. For a fully costed
+ * order that share is the whole discount; for a partially costed one it is the part that belongs
+ * to the lines the gross actually covers.
+ *
+ * Returns `net: null` only when no line is costed at all.
  *
  * Mutates the given items, filling in `unitProfit`/`totalProfit` for display.
  */
@@ -24,8 +26,12 @@ export function computeOrderProfit(
 ): OrderProfit {
   let gross = 0;
   let itemsWithoutCost = 0;
+  let itemsTotal = 0;
+  let costedTotal = 0;
 
   for (const item of items as (ProfitInput & Partial<OrderItem>)[]) {
+    const lineTotal = Number(item.unitPrice) * item.quantity;
+    itemsTotal += lineTotal;
     const cost = item.unitPurchasePrice ?? null;
     if (cost === null) {
       item.unitProfit = null;
@@ -36,14 +42,17 @@ export function computeOrderProfit(
     item.unitProfit = Number(item.unitPrice) - Number(cost);
     item.totalProfit = item.unitProfit * item.quantity;
     gross += item.totalProfit;
+    costedTotal += lineTotal;
   }
 
-  const fullyCosted = items.length > 0 && itemsWithoutCost === 0;
+  const costedItems = items.length - itemsWithoutCost;
+  const discountShare =
+    itemsTotal > 0 ? (Number(discountAmount) * costedTotal) / itemsTotal : 0;
 
   return {
     gross,
-    net: fullyCosted ? gross - Number(discountAmount) : null,
-    fullyCosted,
+    net: costedItems > 0 ? gross - discountShare : null,
+    fullyCosted: items.length > 0 && itemsWithoutCost === 0,
     itemsWithoutCost,
   };
 }

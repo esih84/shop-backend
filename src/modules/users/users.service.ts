@@ -14,6 +14,8 @@ import { AdminUpdateUserDto } from './dto/admin-update-user.dto';
 import { paginated } from '../../common/dto/paginated-result';
 import { Role } from '../../common/decorators/roles.decorator';
 import { hashPassword } from '../../common/utils/password';
+import { AuditLogService } from '../audit-log/audit-log.service';
+import { diffFields } from '../audit-log/audit-diff';
 
 /** An admin signs in with a password, so promoting someone without one would
  *  create an account nobody can use. */
@@ -24,6 +26,7 @@ export class UsersService {
   constructor(
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   async findById(id: string): Promise<User> {
@@ -70,13 +73,16 @@ export class UsersService {
    * the first time they sign in with that number, and the order is waiting for them.
    *
    * Names are only filled in, never overwritten: what the customer set on their own profile wins
-   * over what an admin typed into an order form.
+   * over what an admin typed into an order form. With `newAccountsOnly`, an existing account is
+   * not touched at all — for a guest checkout, where nobody has proven they own the number.
    */
   async findOrCreateByPhone(
     phone: string,
     names?: { firstName?: string; lastName?: string },
+    options?: { newAccountsOnly?: boolean },
   ): Promise<User> {
     const existing = await this.userRepository.findOne({ where: { phone } });
+    if (existing && options?.newAccountsOnly) return existing;
     if (existing) {
       const patch: Partial<User> = {};
       const firstName = names?.firstName?.trim();
@@ -106,7 +112,7 @@ export class UsersService {
   /** Create an account from the dashboard (the only way to mint an admin). */
   async createUser(dto: CreateUserDto): Promise<User> {
     const role = dto.role ?? Role.USER;
-    if (role === Role.ADMIN && !dto.password)
+    if (role !== Role.USER && !dto.password)
       throw new BadRequestException(PASSWORD_REQUIRED);
 
     const existing = await this.userRepository.findOne({
@@ -163,7 +169,7 @@ export class UsersService {
     }
 
     const role = dto.role ?? user.role;
-    if (role === Role.ADMIN && !dto.password && !user.password)
+    if (role !== Role.USER && !dto.password && !user.password)
       throw new BadRequestException(PASSWORD_REQUIRED);
 
     const patch: Partial<User> = {};
@@ -176,6 +182,15 @@ export class UsersService {
     if (dto.password) patch.password = await hashPassword(dto.password);
 
     if (Object.keys(patch).length) await this.userRepository.update(id, patch);
+    this.auditLog.record({
+      action: 'user.update',
+      entityType: 'user',
+      entityId: id,
+      entityLabel: user.phone,
+      changes: diffFields(user, patch, Object.keys(patch), {
+        secretFields: ['password'],
+      }),
+    });
     return this.findById(id);
   }
 

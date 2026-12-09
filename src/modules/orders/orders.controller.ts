@@ -1,10 +1,20 @@
-import { Controller, Get, Post, Put, Body, Param, Query } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Body,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles, Role } from '../../common/decorators/roles.decorator';
 import { User } from '../users/entities/user.entity';
-import { UpdateOrderStatusDto } from './dto/order.dto';
+import { UpdateOrderNoteDto, UpdateOrderStatusDto } from './dto/order.dto';
+import { ListAdminOrdersDto } from './dto/list-admin-orders.dto';
 import {
   CreateManualOrderDto,
   MarkOrderPaidDto,
@@ -27,6 +37,13 @@ export class OrdersController {
     @Query('limit') limit = 20,
   ) {
     return this.ordersService.findUserOrders(user.id, page, limit);
+  }
+
+  // Declared before `:id` so "pending-payment" is not read as an order id.
+  @Get('pending-payment')
+  @ApiOperation({ summary: 'Get the newest unpaid order of the current user' })
+  findPendingPayment(@CurrentUser() user: User) {
+    return this.ordersService.findPendingPayment(user.id);
   }
 
   @Post('admin/manual')
@@ -70,8 +87,8 @@ export class OrdersController {
   @Get('admin/all')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'List all orders (admin)' })
-  findAllAdmin(@Query('page') page = 1, @Query('limit') limit = 20) {
-    return this.ordersService.findAllOrders(Number(page), Number(limit));
+  findAllAdmin(@Query() dto: ListAdminOrdersDto) {
+    return this.ordersService.findAllOrders(dto);
   }
 
   @Get('admin/user/:userId')
@@ -87,6 +104,13 @@ export class OrdersController {
       Number(page),
       Number(limit),
     );
+  }
+
+  @Patch('admin/:id/note')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'ویرایش یادداشت داخلی سفارش (admin)' })
+  updateNote(@Param('id') id: string, @Body() dto: UpdateOrderNoteDto) {
+    return this.ordersService.updateAdminNote(id, dto.adminNote);
   }
 
   @Get('admin/:id')
@@ -105,11 +129,13 @@ export class OrdersController {
   @Put(':id/status')
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Update order status (admin)' })
-  updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderStatusDto) {
+  updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderStatusDto,@CurrentUser() user:User) {
     return this.ordersService.updateStatus(
       id,
       dto.status,
       dto.cancellationReasonId,
+      dto.refundToWallet ? { amount: dto.walletRefundAmount } : undefined,
+      user.id,
     );
   }
 }

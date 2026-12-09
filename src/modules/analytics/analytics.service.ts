@@ -16,11 +16,21 @@ const REPORT_TZ = 'Asia/Tehran';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Line-level gross profit. Only ever used on a query already narrowed to fully costed orders,
- * so `unit_purchase_price` is never null there and the sum needs no null handling of its own.
+ * Line-level gross profit. A line without a cost snapshot yields NULL, which SUM skips, so an
+ * uncosted line drops out on its own without taking the rest of its order with it.
  */
 const PROFIT_SUM_EXPR =
   'COALESCE(SUM((oi.unitPrice - oi.unitPurchasePrice) * oi.quantity), 0)';
+
+/**
+ * The costed lines' share of an order's discount, over a row of `orderProfitQb`. The discount is
+ * spread over the lines by price, the same rule `computeOrderProfit` applies to a single order.
+ */
+const DISCOUNT_SHARE_EXPR =
+  'COALESCE(po."discountAmount" * po."costedTotal" / NULLIF(po."totalAmount", 0), 0)';
+
+/** Paid orders that were later cancelled or refunded earned nothing, so no report counts them. */
+export const UNEARNED_STATUSES = [OrderStatus.REFUNDED, OrderStatus.CANCELLED];
 
 /** Formats an instant as a Tehran calendar day (YYYY-MM-DD), matching `dayExpr`. */
 const tehranDay = (date: Date): string =>
@@ -34,19 +44,22 @@ const tehranDay = (date: Date): string =>
 /**
  * Totals for a period. The definitions live here so the dashboard cards and the
  * reports charts can never drift apart:
- * - `revenue`/`paidOrders`: orders actually paid inside the range (`paidAt`), refunds excluded.
+ * - `revenue`/`paidOrders`: orders actually paid inside the range (`paidAt`), refunded and
+ *   cancelled ones excluded.
  * - `orders`: orders *placed* inside the range (`createdAt`), every status included.
  * - `newUsers`: customer accounts created inside the range.
  * - `newCustomers`: customers whose *first purchase* happened inside the range.
  *
- * The profit figures have a narrower basis: only *fully costed* paid orders, i.e. those whose
- * every line carries a purchase-price snapshot. Old orders predate the cost column and are not
- * back-filled, so mixing them in would report their whole price as profit. Profit and
- * `costedRevenue` therefore come from the same set of orders, which is what makes the margin
- * honest — comparing profit against the full `revenue` would understate it.
- * - `grossProfit`: sum of (unit price − unit cost) × quantity over those orders' lines.
- * - `netProfit`: `grossProfit` minus their order-level discounts (coupons + redeemed points).
- * - `costedRevenue`/`profitOrders`: the revenue and order count that basis covers.
+ * The profit figures have a narrower basis: the *costed lines* of those paid orders, i.e. the
+ * lines that carry a purchase-price snapshot. Lines without one (old orders, products with no
+ * recorded cost) are left out rather than reported as pure profit, but they do not take the
+ * costed lines of the same order down with them. Profit and `costedRevenue` come from the same
+ * lines, which is what makes the margin honest.
+ * - `grossProfit`: sum of (unit price − unit cost) × quantity over the costed lines.
+ * - `netProfit`: `grossProfit` minus those lines' share of their orders' discounts (coupons +
+ *   redeemed points), the discount being spread over an order's lines by price.
+ * - `costedRevenue`: what the costed lines brought in after that discount share.
+ * - `profitOrders`: paid orders with at least one costed line.
  */
 export interface AnalyticsSummary {
   revenue: number;
@@ -77,8 +90,11 @@ export interface AnalyticsPoint extends AnalyticsSummary {
 
 type CountRow = { date?: string; count: string };
 type RevenueRow = CountRow & { revenue: string };
-type ProfitRow = { date?: string; grossProfit: string };
-type CostedRow = CountRow & { costedRevenue: string; discount: string };
+type ProfitRow = CountRow & {
+  grossProfit: string;
+  discount: string;
+  costedRevenue: string;
+};
 
 const emptyPoint = (date: string): AnalyticsPoint => ({
   date,
@@ -139,7 +155,7 @@ export class AnalyticsService {
 
   /** Totals for the range. Both ends are optional — omitting them means all time. */
   async getSummary(from?: Date, to?: Date): Promise<AnalyticsSummary> {
-    const [paid, placed, newUsers, newCustomers, costed, profit] =
+    const [paid, placed, newUsers, newCustomers, profit] =
       await Promise.all([
         this.paidOrdersQb(from, to)
           .select('COUNT(*)', 'count')
@@ -154,14 +170,7 @@ export class AnalyticsService {
         this.newCustomersQb(from, to)
           .select('COUNT(*)', 'count')
           .getRawOne<CountRow>(),
-        // The order-level sums stay on an unjoined query: joining the lines in would
-        // repeat each order row and count its amount once per line.
-        this.costedOrdersQb(from, to)
-          .select('COUNT(*)', 'count')
-          .addSelect('COALESCE(SUM(o.finalAmount), 0)', 'costedRevenue')
-          .addSelect('COALESCE(SUM(o.discountAmount), 0)', 'discount')
-          .getRawOne<CostedRow>(),
-        this.costedProfitQb(from, to).getRawOne<ProfitRow>(),
+        this.profitSums(this.profitBasisQb(from, to)).getRawOne<ProfitRow>(),
       ]);
 
     const grossProfit = Number(profit?.grossProfit ?? 0);
@@ -173,20 +182,21 @@ export class AnalyticsService {
       newUsers: Number(newUsers?.count ?? 0),
       newCustomers: Number(newCustomers?.count ?? 0),
       grossProfit,
-      netProfit: grossProfit - Number(costed?.discount ?? 0),
-      costedRevenue: Number(costed?.costedRevenue ?? 0),
-      profitOrders: Number(costed?.count ?? 0),
+      netProfit: grossProfit - Number(profit?.discount ?? 0),
+      costedRevenue: Number(profit?.costedRevenue ?? 0),
+      profitOrders: Number(profit?.count ?? 0),
     };
   }
 
-  /** The most profitable products of the range, over the same fully-costed basis as `getSummary`. */
+  /** The most profitable products of the range, over the same costed lines as `getSummary`. */
   async getTopProfitProducts(
     from?: Date,
     to?: Date,
     limit = 10,
   ): Promise<ProductProfitRow[]> {
-    const rows = await this.costedOrdersQb(from, to)
+    const rows = await this.paidOrdersQb(from, to)
       .innerJoin('o.items', 'oi')
+      .andWhere('oi.unitPurchasePrice IS NOT NULL')
       .select('oi.productId', 'productId')
       // The line keeps a name snapshot, so a deleted product still has a label. MIN picks one
       // deterministically when the same product was sold under an older name.
@@ -216,7 +226,7 @@ export class AnalyticsService {
 
   /** One row per Tehran day in the range, zero-filled so the chart has no gaps. */
   async getTimeseries(from: Date, to: Date): Promise<AnalyticsPoint[]> {
-    const [paid, placed, newUsers, newCustomers, costed, profit] =
+    const [paid, placed, newUsers, newCustomers, profit] =
       await Promise.all([
         this.bucket(this.paidOrdersQb(from, to), 'o.paidAt')
           .addSelect('COALESCE(SUM(o.finalAmount), 0)', 'revenue')
@@ -230,17 +240,9 @@ export class AnalyticsService {
           this.newCustomersQb(from, to),
           'u.firstPurchaseAt',
         ).getRawMany<CountRow>(),
-        this.bucket(this.costedOrdersQb(from, to), 'o.paidAt')
-          .addSelect('COALESCE(SUM(o.finalAmount), 0)', 'costedRevenue')
-          .addSelect('COALESCE(SUM(o.discountAmount), 0)', 'discount')
-          .getRawMany<CostedRow>(),
-        // Profit needs the lines joined in, which repeats the order row — hence its own
-        // query, summing only line-level columns.
-        this.costedOrdersQb(from, to)
-          .innerJoin('o.items', 'oi')
-          .select(this.dayExpr('o.paidAt'), 'date')
-          .addSelect(PROFIT_SUM_EXPR, 'grossProfit')
-          .groupBy(this.dayExpr('o.paidAt'))
+        this.profitSums(this.profitBasisQb(from, to))
+          .addSelect(this.dayExpr('po."paidAt"'), 'date')
+          .groupBy(this.dayExpr('po."paidAt"'))
           .getRawMany<ProfitRow>(),
       ]);
 
@@ -273,18 +275,12 @@ export class AnalyticsService {
     newCustomers.forEach((row) => {
       at(row.date!).newCustomers = Number(row.count);
     });
-    costed.forEach((row) => {
-      const point = at(row.date!);
-      point.profitOrders = Number(row.count);
-      point.costedRevenue = Number(row.costedRevenue);
-      // The discount is subtracted here and the gross added below. Both loops write the same
-      // day bucket, so netProfit ends up as gross − discount whichever runs first.
-      point.netProfit -= Number(row.discount);
-    });
     profit.forEach((row) => {
       const point = at(row.date!);
+      point.profitOrders = Number(row.count);
       point.grossProfit = Number(row.grossProfit);
-      point.netProfit += point.grossProfit;
+      point.netProfit = point.grossProfit - Number(row.discount);
+      point.costedRevenue = Number(row.costedRevenue);
     });
 
     return [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
@@ -297,33 +293,54 @@ export class AnalyticsService {
     const qb = this.orderRepository
       .createQueryBuilder('o')
       .where('o.paidAt IS NOT NULL')
-      .andWhere('o.status != :refunded', { refunded: OrderStatus.REFUNDED });
+      .andWhere('o.status NOT IN (:...unearned)', {
+        unearned: UNEARNED_STATUSES,
+      });
     return this.applyRange(qb, 'o.paidAt', from, to);
   }
 
   /**
-   * Paid orders every line of which carries a cost snapshot — the profit basis. An order with
-   * even one uncosted line is left out entirely rather than counted at a partial cost, and the
-   * EXISTS clause drops the (in practice impossible) order with no lines at all, whose
-   * NOT EXISTS would otherwise hold vacuously.
+   * One row per paid order that has at least one costed line: its gross over those lines, their
+   * combined price, and the order figures needed to work out their share of the discount.
+   * Grouped per order because the discount lives on the order and the cost on the line.
    */
-  private costedOrdersQb(from?: Date, to?: Date): SelectQueryBuilder<Order> {
+  private orderProfitQb(from?: Date, to?: Date): SelectQueryBuilder<Order> {
     return this.paidOrdersQb(from, to)
-      // Raw SQL with its own alias: `oi` is taken by the line join the profit sums use.
-      .andWhere(
-        'EXISTS (SELECT 1 FROM order_items line WHERE line.order_id = o.id)',
+      .innerJoin('o.items', 'oi')
+      .select('o.id', 'orderId')
+      .addSelect('o.paidAt', 'paidAt')
+      .addSelect('o.totalAmount', 'totalAmount')
+      .addSelect('o.discountAmount', 'discountAmount')
+      .addSelect(PROFIT_SUM_EXPR, 'gross')
+      .addSelect(
+        'SUM(CASE WHEN oi.unitPurchasePrice IS NOT NULL THEN oi.totalPrice ELSE 0 END)',
+        'costedTotal',
       )
-      .andWhere(
-        `NOT EXISTS (SELECT 1 FROM order_items line
-                     WHERE line.order_id = o.id AND line.unit_purchase_price IS NULL)`,
-      );
+      .groupBy('o.id')
+      .having('COUNT(oi.unitPurchasePrice) > 0');
   }
 
-  /** Gross profit of the whole range as a single row. */
-  private costedProfitQb(from?: Date, to?: Date): SelectQueryBuilder<Order> {
-    return this.costedOrdersQb(from, to)
-      .innerJoin('o.items', 'oi')
-      .select(PROFIT_SUM_EXPR, 'grossProfit');
+  /** `orderProfitQb` wrapped as a derived table `po`, so its per-order rows can be summed. */
+  private profitBasisQb(from?: Date, to?: Date): SelectQueryBuilder<Order> {
+    const perOrder = this.orderProfitQb(from, to);
+    return this.orderRepository.manager
+      .createQueryBuilder()
+      .from(`(${perOrder.getQuery()})`, 'po')
+      .setParameters(perOrder.getParameters()) as SelectQueryBuilder<Order>;
+  }
+
+  /** The profit totals over a `profitBasisQb`. */
+  private profitSums<T extends object>(
+    qb: SelectQueryBuilder<T>,
+  ): SelectQueryBuilder<T> {
+    return qb
+      .select('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(po."gross"), 0)', 'grossProfit')
+      .addSelect(`COALESCE(SUM(${DISCOUNT_SHARE_EXPR}), 0)`, 'discount')
+      .addSelect(
+        `COALESCE(SUM(po."costedTotal" - ${DISCOUNT_SHARE_EXPR}), 0)`,
+        'costedRevenue',
+      );
   }
 
   /** Every order placed inside the range, whatever became of it afterwards. */

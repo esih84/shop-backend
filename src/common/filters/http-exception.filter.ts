@@ -43,6 +43,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
         `${request.method} ${request.url}`,
         exception instanceof Error ? exception.stack : String(exception),
       );
+    } else if (
+      status >= 400 &&
+      status !== HttpStatus.UNAUTHORIZED &&
+      status !== HttpStatus.NOT_FOUND
+    ) {
+      // Rejected requests (validation, stock, shipping method...) used to leave no trace, so a
+      // checkout that failed this way was invisible. 401/404 are routine and would only be noise.
+      this.logger.warn(
+        `${request.method} ${request.url} ${status} ${JSON.stringify(errorResponse.message)}`,
+      );
     }
 
     response.status(status).json(errorResponse);

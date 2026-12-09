@@ -31,6 +31,10 @@ export class Brand {
   @Column({ default: true })
   isActive: boolean;
 
+  /** Listed in the home page's makers row («تولیدکننده را هم بشناس»). */
+  @Column({ name: 'show_on_home', default: false })
+  showOnHome: boolean;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

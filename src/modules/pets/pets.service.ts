@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Pet } from './entities/pet.entity';
+import { Pet, PetType } from './entities/pet.entity';
 import { CreatePetDto, UpdatePetDto } from './dto/pet.dto';
 import { paginated } from '../../common/dto/paginated-result';
 
@@ -53,14 +53,25 @@ export class PetsService {
   }
 
   /** Creates a pet with this name for the user if none exists (for order placement). */
-  async ensureByName(userId: string, name: string): Promise<Pet> {
+  /**
+   * The pet named at checkout: found by name (case-insensitive) or created. A type picked at
+   * checkout fills in an existing pet's type only while it is still empty, so a checkout never
+   * overwrites what the customer set in their profile.
+   */
+  async ensureByName(userId: string, name: string, type?: PetType): Promise<Pet> {
     const trimmed = name.trim();
     const existing = await this.petRepository
       .createQueryBuilder('pet')
       .where('pet.user_id = :userId', { userId })
       .andWhere('LOWER(pet.name) = LOWER(:name)', { name: trimmed })
       .getOne();
-    if (existing) return existing;
-    return this.create(userId, { name: trimmed });
+    if (existing) {
+      if (type && !existing.type) {
+        existing.type = type;
+        return this.petRepository.save(existing);
+      }
+      return existing;
+    }
+    return this.create(userId, { name: trimmed, ...(type ? { type } : {}) });
   }
 }

@@ -9,6 +9,7 @@ import { Discount } from './entities/discount.entity';
 import { ProductRelatedProduct } from './entities/product-related-product.entity';
 import { Category } from '../categories/entities/category.entity';
 import { UploadModule } from '../upload/upload.module';
+import { StorefrontRevalidateService } from '../../common/services/storefront-revalidate.service';
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { UploadModule } from '../upload/upload.module';
     UploadModule,
   ],
   controllers: [ProductsController],
-  providers: [ProductsService],
+  providers: [ProductsService, StorefrontRevalidateService],
   exports: [ProductsService],
 })
 export class ProductsModule {}

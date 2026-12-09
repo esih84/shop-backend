@@ -66,6 +66,8 @@ export class UploadService {
         Key: key,
         Body: buffer,
         ContentType: contentType,
+        // Every upload gets a fresh UUID path and is never overwritten, so the URL is safe to cache forever
+        CacheControl: "public, max-age=31536000, immutable",
         ACL: "public-read", // Make the file publicly accessible
       }),
     );

@@ -18,6 +18,7 @@ import { Product } from "../products/entities/product.entity";
 import { OrderItem } from "../orders/entities/order-item.entity";
 import { OrderStatus } from "../orders/entities/order.entity";
 import { paginated } from "../../common/dto/paginated-result";
+import { AuditLogService } from "../audit-log/audit-log.service";
 import {
   toOwnReview,
   toPublicReview,
@@ -38,11 +39,12 @@ export interface ReviewSummary {
 
 /**
  * Order states that prove the customer actually received (or at least paid for) the product.
- * `awaiting_payment` and `cancelled`/`refunded` deliberately do not count.
+ * `awaitingpayment` and `cancelled`/`refunded` deliberately do not count.
  */
 const PURCHASED_STATUSES = [
   OrderStatus.PAID,
   OrderStatus.PROCESSING,
+  OrderStatus.PACKED,
   OrderStatus.SHIPPED,
   OrderStatus.DELIVERED,
 ];
@@ -65,6 +67,7 @@ export class ReviewsService {
     @InjectRepository(OrderItem)
     private readonly orderItemRepository: Repository<OrderItem>,
     private readonly dataSource: DataSource,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /**
@@ -303,6 +306,21 @@ export class ReviewsService {
     if (!review) throw new NotFoundException("دیدگاه یافت نشد");
     if (!isAdmin && review.userId !== userId) throw new ForbiddenException();
     await this.reviewRepository.remove(review);
+    // DELETE /reviews/:id is shared with the review's author, so the generic admin log does not
+    // cover it; an admin removing someone else's review is logged here.
+    if (isAdmin && review.userId !== userId) {
+      this.auditLog.record({
+        action: "review.delete",
+        entityType: "review",
+        entityId: id,
+        entityLabel: review.comment?.slice(0, 80) || null,
+        meta: {
+          productId: review.productId,
+          authorId: review.userId,
+          rating: review.rating,
+        },
+      });
+    }
   }
 
   /** Sort columns for the QueryBuilder, always ending with a deterministic tiebreak. */

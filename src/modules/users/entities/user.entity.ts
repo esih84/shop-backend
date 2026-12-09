@@ -103,6 +103,14 @@ export class User {
   @Column({ name: 'rfm_segment', nullable: true })
   rfmSegment?: string;
 
+  /**
+   * Channel that brought the customer in: the first channel of their first paid order. Set once,
+   * from the `order.paid` event, and never overwritten.
+   */
+  @Index('IDX_users_acquisition_channel')
+  @Column({ name: 'acquisition_channel', type: 'varchar', length: 32, nullable: true })
+  acquisitionChannel?: string | null;
+
   /** Opt-out from promotional SMS (campaigns exclude these users). */
   @Column({ name: 'sms_opt_out', default: false })
   smsOptOut: boolean;

@@ -19,6 +19,13 @@ export enum CouponType {
   PERCENTAGE = 'percentage',
   FIXED = 'fixed',
   FREE_SHIPPING = 'free_shipping',
+  /**
+   * A fixed amount off towards delivery (the club's shipping reward). The store charges
+   * delivery outside the order, so it comes off the order total like `fixed`, but it covers the
+   * whole cart: items that are already discounted still count, since it pays for the delivery
+   * and not for the goods.
+   */
+  SHIPPING = 'shipping',
 }
 
 /** Coupon scope: the whole cart, specific products, or specific categories (independent of CouponType). */

@@ -11,6 +11,8 @@ import { CrmService } from '../crm/crm.service';
 import { CreateCampaignDto, PreviewCampaignDto } from './dto/sms.dto';
 import { CustomerFilterDto } from '../crm/dto/customer-filter.dto';
 import { paginated } from '../../common/dto/paginated-result';
+import { ConfigService } from '@nestjs/config';
+import { smsCampaignTag, tagStorefrontLinks } from './sms-links';
 
 @Injectable()
 export class SmsCampaignsService {
@@ -19,7 +21,17 @@ export class SmsCampaignsService {
     private readonly campaignRepo: Repository<SmsCampaign>,
     private readonly smsService: SmsService,
     private readonly crmService: CrmService,
+    private readonly config: ConfigService,
   ) {}
+
+  /** Host of the storefront (FRONTEND_URL), whose links get the campaign's UTM tags. */
+  private storefrontHost(): string | null {
+    try {
+      return new URL(this.config.get<string>('app.frontendUrl') ?? '').hostname;
+    } catch {
+      return null;
+    }
+  }
 
   list(page = 1, limit = 20) {
     return this.campaignRepo
@@ -74,10 +86,16 @@ export class SmsCampaignsService {
     campaign.totalRecipients = recipients.length;
     await this.campaignRepo.save(campaign);
 
+    // Tagged once, before personalisation: the visits these links bring are credited to the campaign.
+    const body = tagStorefrontLinks(
+      campaign.body,
+      this.storefrontHost(),
+      smsCampaignTag(campaign.id),
+    );
     const items = recipients.map((r) => ({
       phone: r.phone,
       userId: r.id,
-      message: this.smsService.renderTemplate(campaign.body, {
+      message: this.smsService.renderTemplate(body, {
         name: r.firstName ?? '',
         pet: r.petName ?? '',
       }),

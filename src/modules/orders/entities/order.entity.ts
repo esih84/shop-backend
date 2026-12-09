@@ -12,17 +12,24 @@ import {
 import { User } from '../../users/entities/user.entity';
 import { OrderItem } from './order-item.entity';
 import { CancellationReason } from '../../cancellation-reasons/entities/cancellation-reason.entity';
+import type { OrderChannel } from '../../../common/contracts/attribution.contract';
 
-/** Where the order came from: the customer's own checkout, or an admin typing it in for them. */
+/**
+ * Where the order came from: the customer's own checkout (signed in, or as a guest without a
+ * verified session), or an admin typing it in for them.
+ */
 export enum OrderSource {
   STOREFRONT = 'storefront',
   ADMIN = 'admin',
+  /** Storefront checkout without sign-in; the order belongs to the account behind the typed phone. */
+  GUEST = 'guest',
 }
 
 export enum OrderStatus {
-  AWAITING_PAYMENT = 'awaiting_payment',
+  AWAITING_PAYMENT = 'awaitingpayment',
   PAID = 'paid',
   PROCESSING = 'processing',
+  PACKED = 'packed',
   SHIPPED = 'shipped',
   DELIVERED = 'delivered',
   CANCELLED = 'cancelled',
@@ -37,16 +44,19 @@ export interface ShippingAddressSnapshot {
   firstName: string;
   lastName: string;
   city: string;
-  address: string;
-  plaque: string;
+  /** Empty when the shipping method does not need an address (e.g. freight-terminal pickup). */
+  address?: string;
+  plaque?: string;
   /**
    * 10 digits; required for post/courier shipping labels, and so required at storefront
-   * checkout. Optional here because orders placed before it was collected have none, and an
+   * checkout unless the shipping method needs no address. Optional here because orders placed before it was collected have none, and an
    * admin taking an order over the phone does not always have it at hand.
    */
   postalCode?: string;
   province?: string;
   petName?: string;
+  /** Optional pet type chosen with the pet name (dog / cat / bird / other). */
+  petType?: string;
   note?: string;
 }
 
@@ -58,9 +68,8 @@ export interface OrderProfit {
   /** Sum of the line profits, over the lines that carry a cost snapshot. */
   gross: number;
   /**
-   * `gross` minus the order-level discount (coupon + redeemed points), which is never spread
-   * over the lines. Null unless every line is costed: taking the whole discount out of a
-   * partial gross would understate the profit by an unknown amount.
+   * `gross` minus the costed lines' share of the order-level discount (coupon + redeemed
+   * points), the discount being spread over the lines by price. Null only when no line is costed.
    */
   net: number | null;
   /** True when every line of the order carries a cost snapshot. */
@@ -71,6 +80,13 @@ export interface OrderProfit {
 
 @Entity('orders')
 export class Order {
+  @Column('uuid',{name:'warehouse_id',nullable:true}) warehouseId?: string;
+  @Column({name:'warehouse_label',nullable:true}) warehouseLabel?: string;
+  @Column({name:'warehouse_city',nullable:true}) warehouseCity?: string;
+  @Column('timestamptz',{name:'shipped_at',nullable:true}) shippedAt?: Date;
+  @Column('uuid',{name:'shipped_by',nullable:true}) shippedBy?: string;
+  @Column({name:'tracking_code',nullable:true}) trackingCode?: string;
+
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
@@ -120,6 +136,33 @@ export class Order {
   @Column({ name: 'points_redeemed', type: 'int', default: 0 })
   pointsRedeemed: number;
 
+  /**
+   * Toman taken off for `pointsRedeemed`, fixed when the order is placed. Stored rather than
+   * recomputed so a change to the point value in the panel never re-prices an unpaid order.
+   */
+  @Column({
+    name: 'points_discount_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+  })
+  pointsDiscountAmount: number;
+
+  /**
+   * Part of `finalAmount` paid from the customer's wallet; the gateway is asked for the rest.
+   * Set aside (held) when the order is placed, charged when it is paid. A payment method, not a
+   * discount: revenue and discounts are unaffected by it.
+   */
+  @Column({
+    name: 'wallet_amount',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+  })
+  walletAmount: number;
+
   @Column({
     type: 'enum',
     enum: OrderStatus,
@@ -144,9 +187,30 @@ export class Order {
   @JoinColumn({ name: 'created_by_id' })
   createdBy?: User;
 
-  /** Internal note the admin typed when placing the order. Never shown to the customer. */
-  @Column({ name: 'admin_note', type: 'text', nullable: true })
-  adminNote?: string;
+  /**
+   * Marketing channel the order is credited to: the last non-direct visit before it, or the
+   * channel the admin picked for a manual order. Separate from `source`, which only says who
+   * typed the order in. Null for orders placed before tracking existed, or with no visit on record.
+   */
+  @Index('IDX_orders_channel')
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  channel?: OrderChannel | null;
+
+  /** Channel of the earliest visit before the order — what first brought the customer in. */
+  @Column({ name: 'first_channel', type: 'varchar', length: 32, nullable: true })
+  firstChannel?: OrderChannel | null;
+
+  /** utm_campaign of the credited visit. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  campaign?: string | null;
+
+  /**
+   * Internal note kept by the admins (set when placing a manual order, editable on any order).
+   * Never shown to the customer: `select: false` keeps it out of every default read, and only
+   * the admin order paths load it explicitly (`OrdersService.attachAdminNotes`).
+   */
+  @Column({ name: 'admin_note', type: 'text', nullable: true, select: false })
+  adminNote?: string | null;
 
   /**
    * Key of the public payment page (`/p/<token>`), so a customer can pay without signing in.
@@ -205,6 +269,9 @@ export class Order {
 
   /** Not a database column — attached on the admin paths only. See `OrderProfit`. */
   profit?: OrderProfit;
+
+  /** Successful payment methods returned on admin order reads. */
+  paymentMethods?: string[];
 
   /**
    * Shareable URL of `paymentLinkToken`, built from the storefront address. Not a database

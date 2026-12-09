@@ -12,3 +12,8 @@ npm-debug.log
 *.log
 .vscode
 test
+*.xlsx
+backup-original.json
+categories-backup.json
+fixcats.js
+reorder.js

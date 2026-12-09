@@ -1,3 +1,4 @@
+import { InventoryModule } from "./modules/inventory/inventory.module";
 import { Module } from "@nestjs/common";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { TypeOrmModule } from "@nestjs/typeorm";
@@ -6,6 +7,7 @@ import { CacheModule } from "@nestjs/cache-manager";
 import { ScheduleModule } from "@nestjs/schedule";
 import { BullModule } from "@nestjs/bullmq";
 import { createKeyv } from "@keyv/redis";
+import { ClsModule } from "nestjs-cls";
 
 // Redis is optional: without REDIS_ENABLED=true, queues are not registered and cache is in-memory.
 const REDIS_ENABLED = process.env.REDIS_ENABLED === "true";
@@ -16,6 +18,8 @@ import redisConfig from "./config/redis.config";
 import jwtConfig from "./config/jwt.config";
 import awsConfig from "./config/aws.config";
 import zarinpalConfig from "./config/zarinpal.config";
+import torobpayConfig from "./config/torobpay.config";
+import snapppayConfig from "./config/snapppay.config";
 
 // Connection options (incl. the entity list) are shared with the migration CLI.
 import { buildDataSourceOptions } from "./database/data-source-options";
@@ -33,6 +37,7 @@ import { BlogsModule } from "./modules/blogs/blogs.module";
 import { BannersModule } from "./modules/banners/banners.module";
 import { CollectionsModule } from "./modules/collections/collections.module";
 import { LoyaltyModule } from "./modules/loyalty/loyalty.module";
+import { WalletModule } from "./modules/wallet/wallet.module";
 import { CouponsModule } from "./modules/coupons/coupons.module";
 import { WishlistModule } from "./modules/wishlist/wishlist.module";
 import { ReferralsModule } from "./modules/referrals/referrals.module";
@@ -44,12 +49,29 @@ import { PaymentModule } from "./modules/payment/payment.module";
 import { SmsModule } from "./modules/sms/sms.module";
 import { CrmModule } from "./modules/crm/crm.module";
 import { CancellationReasonsModule } from "./modules/cancellation-reasons/cancellation-reasons.module";
+import { DiagnosticsModule } from "./modules/diagnostics/diagnostics.module";
 import { ShippingMethodsModule } from "./modules/shipping-methods/shipping-methods.module";
 import { LocationsModule } from "./modules/locations/locations.module";
 import { SettingsModule } from "./modules/settings/settings.module";
+import { IntegrationsModule } from "./modules/integrations/integrations.module";
+import { AuditLogModule } from "./modules/audit-log/audit-log.module";
+import { AttributionModule } from "./modules/attribution/attribution.module";
+import { ProfitCalculationsModule } from "./modules/profit-calculations/profit-calculations.module";
+import { EventBusModule } from "./common/events/event-bus";
 
 @Module({
   imports: [
+    // Per-request context (the current request) so services can tell which admin acted
+    // without the user being threaded through every call — used by the activity log.
+    ClsModule.forRoot({
+      global: true,
+      middleware: {
+        mount: true,
+        setup: (cls, req) => cls.set("req", req),
+      },
+    }),
+    // In-process domain events (order created/paid/status changed) between feature modules.
+    EventBusModule,
     // Scheduled jobs (e.g. auto-cancel of unpaid orders). Independent of Redis.
     ScheduleModule.forRoot(),
     // Config
@@ -62,6 +84,8 @@ import { SettingsModule } from "./modules/settings/settings.module";
         jwtConfig,
         awsConfig,
         zarinpalConfig,
+        torobpayConfig,
+        snapppayConfig,
       ],
       envFilePath: [".env.local", ".env"],
     }),
@@ -134,6 +158,7 @@ import { SettingsModule } from "./modules/settings/settings.module";
 
     // Feature Modules
     AuthModule,
+    InventoryModule,
     UsersModule,
     CategoriesModule,
     BrandsModule,
@@ -145,6 +170,7 @@ import { SettingsModule } from "./modules/settings/settings.module";
     BannersModule,
     CollectionsModule,
     LoyaltyModule,
+    WalletModule,
     CouponsModule,
     WishlistModule,
     ReferralsModule,
@@ -156,9 +182,14 @@ import { SettingsModule } from "./modules/settings/settings.module";
     CrmModule,
     SmsModule,
     CancellationReasonsModule,
+    DiagnosticsModule,
     ShippingMethodsModule,
     LocationsModule,
     SettingsModule,
+    IntegrationsModule,
+    AuditLogModule,
+    AttributionModule,
+    ProfitCalculationsModule,
   ],
 })
 export class AppModule {}

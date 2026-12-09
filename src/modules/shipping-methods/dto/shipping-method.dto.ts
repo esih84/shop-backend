@@ -23,5 +23,13 @@ export class CreateShippingMethodDto {
   cities?: string[];
 
   @ApiPropertyOptional({ default: false }) @IsOptional() @IsBoolean() replacesGlobal?: boolean;
+  @ApiPropertyOptional({
+    default: true,
+    description: 'آیا مشتری باید آدرس کامل، پلاک و کد پستی وارد کند',
+  })
+  @IsOptional()
+  @IsBoolean()
+  requiresAddress?: boolean;
+
   @ApiPropertyOptional({ default: 0 }) @IsOptional() @IsInt() order?: number;
 }

@@ -1,13 +1,23 @@
-# syntax=docker/dockerfile:1
-# Pet Shop backend (NestJS). Debian slim چون sharp/bcrypt نیتیو هستند و prebuild دارند.
+# Pet Shop backend (NestJS). Debian slim because sharp/bcrypt are native and ship prebuilds.
 
 # ---- builder ----
 FROM docker.arvancloud.ir/node:22-slim AS builder
 WORKDIR /app
+# The registry connection is unreliable from here: retry each download with long back-offs,
+# and keep the npm cache in a BuildKit cache mount so a failed build resumes instead of
+# downloading everything again.
+ENV npm_config_fetch_retries=6 \
+    npm_config_fetch_retry_mintimeout=20000 \
+    npm_config_fetch_retry_maxtimeout=180000 \
+    npm_config_fetch_timeout=600000 \
+    npm_config_audit=false \
+    npm_config_fund=false
 COPY package*.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY . .
 RUN npm run build
+# Drop dev dependencies here so the runner copies node_modules instead of installing twice.
+RUN npm prune --omit=dev
 
 # ---- runner ----
 FROM docker.arvancloud.ir/node:22-slim AS runner
@@ -15,7 +25,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=4000
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 EXPOSE 4000
 # Migrations run before the API starts, so a freshly pulled image brings the schema

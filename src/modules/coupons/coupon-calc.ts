@@ -12,6 +12,8 @@ export interface CouponLine {
 
 /** Is this line item within the coupon's scope? */
 function isLineEligible(coupon: Coupon, line: CouponLine): boolean {
+  // A shipping code pays for the delivery, so every item counts towards it.
+  if (coupon.type === CouponType.SHIPPING) return true;
   // Items that already have a product discount are not eligible for the coupon (no "discount on discount").
   if (line.hasProductDiscount) return false;
   switch (coupon.scope) {
@@ -37,8 +39,8 @@ export function eligibleSubtotal(coupon: Coupon, lines: CouponLine[]): number {
 
 /**
  * Discount amount based on CouponType, applied only to the eligible items subtotal (eligibleSubtotal).
- * percentage: a percentage with an optional maxDiscount cap; fixed: a fixed amount capped at the eligible subtotal;
- * free_shipping: zero (affects the shipping cost, not the items).
+ * percentage: a percentage with an optional maxDiscount cap; fixed and shipping: a fixed amount
+ * capped at the eligible subtotal; free_shipping: zero (affects the shipping cost, not the items).
  */
 export function calcCouponDiscount(
   coupon: Coupon,
@@ -55,7 +57,7 @@ export function calcCouponDiscount(
     return discount;
   }
 
-  if (coupon.type === CouponType.FIXED) {
+  if (coupon.type === CouponType.FIXED || coupon.type === CouponType.SHIPPING) {
     return Math.min(Number(coupon.value), base);
   }
 

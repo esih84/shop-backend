@@ -1,7 +1,13 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Coupon, CouponScope } from './entities/coupon.entity';
+import { randomInt } from 'crypto';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
+import { Coupon, CouponScope, CouponType } from './entities/coupon.entity';
 import { CouponUsage } from './entities/coupon-usage.entity';
 import { Cart } from '../cart/entities/cart.entity';
 import { Product } from '../products/entities/product.entity';
@@ -20,6 +26,8 @@ export class CouponsService {
     private readonly usageRepository: Repository<CouponUsage>,
     @InjectRepository(Cart)
     private readonly cartRepository: Repository<Cart>,
+    @InjectRepository(Product)
+    private readonly productRepository: Repository<Product>,
   ) {}
 
   /** Sets the products/categories relations on the coupon instance from their ids. */
@@ -41,8 +49,13 @@ export class CouponsService {
     return this.couponRepository.save(coupon);
   }
 
+  /**
+   * The admin's coupon list. Personal codes (club rewards, one per claim) are left out: they
+   * would bury the store's own codes, and the club pages list them per customer.
+   */
   async findAll(page = 1, limit = 20) {
     const [coupons, total] = await this.couponRepository.findAndCount({
+      where: { userId: IsNull() },
       relations: { products: true, categories: true },
       skip: (page - 1) * limit,
       take: limit,
@@ -174,6 +187,10 @@ export class CouponsService {
       }),
     ]);
 
+    // A personal code (a club reward) is its owner's alone; to anyone else it does not exist.
+    if (coupon.userId && coupon.userId !== userId) {
+      throw new NotFoundException('کد تخفیف یافت نشد یا غیرفعال است');
+    }
     this.assertActiveAndCapacity(coupon, totalUsage);
     if (userUsage >= coupon.perUserLimit) {
       throw new BadRequestException('شما قبلاً از این کد تخفیف استفاده کرده‌اید');
@@ -207,6 +224,64 @@ export class CouponsService {
     return { coupon, discount, eligibleSubtotal: base };
   }
 
+  /**
+   * The coupon discount for a guest checkout, which has no server cart to store it on. Lines are
+   * priced from the catalogue here, never from the browser, and every rule `applyForUser`
+   * enforces holds — the per-user limit is counted against the account behind the typed phone.
+   *
+   * A personal coupon is refused outright: the phone is not verified, so honouring it would let
+   * anyone who knows a customer's number spend that customer's code.
+   */
+  async quoteForGuest(
+    code: string,
+    userId: string,
+    items: { productId: string; quantity: number }[],
+  ): Promise<{ code: string; discount: number }> {
+    const coupon = await this.findActiveCoupon(code);
+    if (coupon.userId) {
+      throw new BadRequestException('برای استفاده از این کد تخفیف ابتدا وارد حساب خود شوید');
+    }
+
+    const productIds = [...new Set(items.map((item) => item.productId))];
+    const [totalUsage, userUsage, products] = await Promise.all([
+      this.usageRepository.count({ where: { couponId: coupon.id } }),
+      this.usageRepository.count({ where: { couponId: coupon.id, userId } }),
+      this.productRepository.find({
+        where: { id: In(productIds) },
+        relations: { discounts: true },
+        relationLoadStrategy: 'query',
+      }),
+    ]);
+
+    this.assertActiveAndCapacity(coupon, totalUsage);
+    if (userUsage >= coupon.perUserLimit) {
+      throw new BadRequestException('شما قبلاً از این کد تخفیف استفاده کرده‌اید');
+    }
+
+    const productById = new Map(products.map((p) => [p.id, p]));
+    const lines: CouponLine[] = items.flatMap((item) => {
+      const product = productById.get(item.productId);
+      // A missing product is rejected by the order itself; it just earns no discount here.
+      if (!product) return [];
+      const { price, activeDiscount } = computeEffectivePrice(
+        Number(product.basePrice),
+        product.discounts,
+      );
+      return [
+        {
+          productId: product.id,
+          categoryId: product.categoryId,
+          unitPrice: price,
+          quantity: item.quantity,
+          hasProductDiscount: activeDiscount != null,
+        },
+      ];
+    });
+
+    const { discount } = this.computeForLines(coupon, lines);
+    return { code: coupon.code, discount };
+  }
+
   /** Remove the applied coupon from the user's cart. */
   async removeCoupon(userId: string): Promise<void> {
     const cart = await this.cartRepository.findOne({ where: { userId } });
@@ -232,4 +307,88 @@ export class CouponsService {
   async remove(id: string): Promise<void> {
     await this.couponRepository.delete(id);
   }
+
+  /**
+   * A single-use code for one customer (the club's rewards), written in the caller's transaction
+   * so it exists exactly when the points paying for it are gone.
+   */
+  async issuePersonal(
+    manager: EntityManager,
+    input: {
+      userId: string;
+      type: CouponType;
+      value: number;
+      maxDiscount?: number | null;
+      minPurchase?: number | null;
+      endDate?: Date | null;
+    },
+  ): Promise<{ id: string; code: string }> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = `${PERSONAL_CODE_PREFIX}${randomCode(PERSONAL_CODE_LENGTH)}`;
+      // The unique index on `code` is the real guard; checking first keeps a collision from
+      // aborting the caller's transaction.
+      if (await manager.exists(Coupon, { where: { code } })) continue;
+      const saved = await manager.save(
+        manager.create(Coupon, {
+          code,
+          type: input.type,
+          scope: CouponScope.CART,
+          value: input.value,
+          maxDiscount: input.maxDiscount ?? undefined,
+          minPurchase: input.minPurchase ?? 0,
+          usageLimit: 1,
+          perUserLimit: 1,
+          endDate: input.endDate ?? undefined,
+          isActive: true,
+          userId: input.userId,
+        }),
+      );
+      return { id: saved.id, code: saved.code };
+    }
+    throw new InternalServerErrorException('ساخت کد تخفیف ممکن نشد؛ دوباره تلاش کنید');
+  }
+
+  /** Which of these coupons have been used on an order. */
+  async usedCouponIds(couponIds: string[]): Promise<Set<string>> {
+    if (!couponIds.length) return new Set();
+    const rows = await this.usageRepository.find({
+      where: { couponId: In(couponIds) },
+      select: { couponId: true },
+    });
+    return new Set(rows.map((r) => r.couponId));
+  }
+
+  /**
+   * Gives back the use an order made of the given coupons, once that order is cancelled or
+   * refunded. Limited to the ids passed in: the club returns its own reward codes this way,
+   * while an ordinary code's use stays spent as before.
+   */
+  async releaseUsagesForOrder(orderId: string, couponIds: string[]): Promise<number> {
+    if (!couponIds.length) return 0;
+    const result = await this.usageRepository.delete({
+      orderId,
+      couponId: In(couponIds),
+    });
+    return result.affected ?? 0;
+  }
+
+  /** The coupons an order used. */
+  async couponIdsUsedByOrder(orderId: string): Promise<string[]> {
+    const rows = await this.usageRepository.find({
+      where: { orderId },
+      select: { couponId: true },
+    });
+    return rows.map((r) => r.couponId);
+  }
+}
+
+const PERSONAL_CODE_PREFIX = 'CLUB-';
+const PERSONAL_CODE_LENGTH = 6;
+/** No 0/O or 1/I: the code is read off a phone screen and typed in by hand. */
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomCode(length: number): string {
+  let out = '';
+  for (let i = 0; i < length; i++) out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return out;
 }

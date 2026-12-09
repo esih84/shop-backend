@@ -16,6 +16,28 @@ export enum PaymentStatus {
   FAILED = "failed",
 }
 
+/** Every value stored in `payments.gateway`. */
+export enum PaymentGateway {
+  ZARINPAL = "zarinpal",
+  /** Torob Pay four-instalment credit; `authority` holds its paymentToken. */
+  TOROBPAY = "torobpay",
+  /** SnappPay instalments; `authority` holds its paymentToken. */
+  SNAPPPAY = "snapppay",
+  /** Money an admin recorded by hand (`source = offline`); no gateway was involved. */
+  OFFLINE = "offline",
+  /** The share of an order paid from the customer's wallet; no gateway was involved. */
+  WALLET = "wallet",
+}
+
+/** The gateways a customer may pick at checkout — never `OFFLINE` or `WALLET`. */
+export const ONLINE_PAYMENT_GATEWAYS = [
+  PaymentGateway.ZARINPAL,
+  PaymentGateway.TOROBPAY,
+  PaymentGateway.SNAPPPAY,
+] as const;
+
+export type OnlinePaymentGateway = (typeof ONLINE_PAYMENT_GATEWAYS)[number];
+
 /** How the transaction was started. */
 export enum PaymentSource {
   /** The customer's own checkout on the storefront. */
@@ -52,8 +74,8 @@ export class Payment {
   @Column({ type: "decimal", precision: 12, scale: 2 })
   amount: number;
 
-  @Column({ default: "zarinpal" })
-  gateway: string;
+  @Column({ type: "enum", enum: PaymentGateway, default: PaymentGateway.ZARINPAL })
+  gateway: PaymentGateway;
 
   @Index()
   @Column({ nullable: true })
@@ -83,6 +105,13 @@ export class Payment {
   /** The admin who recorded an offline payment. Null for gateway payments. */
   @Column({ name: "created_by_id", nullable: true })
   createdById?: string;
+
+  /**
+   * When an instalment gateway confirmed `settle`. Null on a PAID instalment payment means settle
+   * is still owed — the reconcile job retries it, since SnappPay reverts an unsettled payment.
+   */
+  @Column({ name: "gateway_settled_at", type: "timestamptz", nullable: true })
+  gatewaySettledAt?: Date | null;
 
 
   @CreateDateColumn({ name: "created_at" })

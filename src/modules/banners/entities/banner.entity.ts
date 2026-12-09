@@ -17,8 +17,12 @@ export class Banner {
   @Column({ type: "text", nullable: true })
   description?: string;
 
-  @Column({ name: "image_url" })
-  imageUrl: string;
+  /**
+   * Optional: a banner without a picture is drawn from its texts by storefronts that can
+   * (the Jesima campaign board) and skipped by those that only show pictures.
+   */
+  @Column({ name: "image_url", type: "varchar", nullable: true })
+  imageUrl: string | null;
 
   @Column({ name: "mobile_image_url", nullable: true })
   mobileImageUrl?: string;

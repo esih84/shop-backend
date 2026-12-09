@@ -2,6 +2,11 @@ import type { CookieOptions, Response } from 'express';
 
 export const ACCESS_TOKEN_COOKIE = 'access_token';
 export const REFRESH_TOKEN_COOKIE = 'refresh_token';
+/**
+ * Readable-by-JS hint that a session exists. Carries no token — it only lets the storefront skip
+ * user-only requests for guests, since it cannot see the httpOnly token cookies itself.
+ */
+export const LOGGED_IN_COOKIE = 'logged_in';
 
 const ACCESS_MAX_AGE = 60 * 60 * 1000; // 1 hour
 const REFRESH_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -35,10 +40,17 @@ export function setAuthCookies(
     ...baseOptions(),
     maxAge: REFRESH_MAX_AGE,
   });
+  // Lives as long as the refresh token: while that is valid the session can be restored.
+  res.cookie(LOGGED_IN_COOKIE, '1', {
+    ...baseOptions(),
+    httpOnly: false,
+    maxAge: REFRESH_MAX_AGE,
+  });
 }
 
 /** Clears the token cookies (logout). */
 export function clearAuthCookies(res: Response): void {
   res.clearCookie(ACCESS_TOKEN_COOKIE, baseOptions());
   res.clearCookie(REFRESH_TOKEN_COOKIE, baseOptions());
+  res.clearCookie(LOGGED_IN_COOKIE, { ...baseOptions(), httpOnly: false });
 }

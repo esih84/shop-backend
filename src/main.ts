@@ -1,4 +1,5 @@
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { ValidationPipe, VersioningType } from "@nestjs/common";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
 import { ConfigService } from "@nestjs/config";
@@ -11,13 +12,17 @@ import { TransformInterceptor } from "./common/interceptors/transform.intercepto
 import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ["error", "warn", "log", "debug"],
   });
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>("app.port", 3000);
   const nodeEnv = configService.get<string>("app.nodeEnv", "development");
+
+  // Behind the reverse proxy: take the client address from X-Forwarded-For (first hop only),
+  // so req.ip is the real visitor — used by the admin activity log.
+  app.set("trust proxy", 1);
 
   // Security
   app.use(helmet());

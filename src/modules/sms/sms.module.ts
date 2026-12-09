@@ -10,11 +10,13 @@ import { SmsCampaign } from './entities/sms-campaign.entity';
 import { Order } from '../orders/entities/order.entity';
 import { Pet } from '../pets/entities/pet.entity';
 import { CrmModule } from '../crm/crm.module';
+import { IntegrationsModule } from '../integrations/integrations.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([SmsTemplate, SmsMessage, SmsCampaign, Order, Pet]),
     CrmModule,
+    IntegrationsModule,
   ],
   controllers: [SmsController],
   providers: [SmsService, SmsNotificationsService, SmsCampaignsService],

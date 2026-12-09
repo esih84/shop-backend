@@ -1,4 +1,8 @@
+import { InventoryService } from "../inventory/inventory.service";
+import { inventoryEnabled } from "../inventory/inventory-mode";
+import { ConflictException } from "@nestjs/common";
 import {
+  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -6,8 +10,24 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, DataSource, EntityManager, In } from "typeorm";
-import { Order, OrderSource, OrderStatus } from "./entities/order.entity";
+import {
+  Repository,
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  Not,
+  Brackets,
+  MoreThanOrEqual,
+  SelectQueryBuilder,
+} from "typeorm";
+import {
+  Order,
+  OrderSource,
+  OrderStatus,
+  ShippingAddressSnapshot,
+} from "./entities/order.entity";
+import { ShippingMethod } from "../shipping-methods/entities/shipping-method.entity";
 import { OrderItem } from "./entities/order-item.entity";
 import { Cart } from "../cart/entities/cart.entity";
 import { CartItem } from "../cart/entities/cart-item.entity";
@@ -19,12 +39,8 @@ import { computeOrderProfit } from "./order-profit.util";
 import { ProductImage } from "../products/entities/product-image.entity";
 import { Coupon } from "../coupons/entities/coupon.entity";
 import { CouponUsage } from "../coupons/entities/coupon-usage.entity";
-import { UserLoyalty } from "../loyalty/entities/user-loyalty.entity";
-import {
-  PointTransaction,
-  PointTransactionType,
-} from "../loyalty/entities/point-transaction.entity";
-import { CreateOrderDto } from "./dto/order.dto";
+import { CreateOrderDto, GuestCheckoutDto } from "./dto/order.dto";
+import { ListAdminOrdersDto } from "./dto/list-admin-orders.dto";
 import {
   CreateManualOrderDto,
   ManualOrderCustomerDto,
@@ -32,6 +48,7 @@ import {
 } from "./dto/manual-order.dto";
 import {
   Payment,
+  PaymentGateway,
   PaymentMethod,
   PaymentSource,
   PaymentStatus,
@@ -47,8 +64,37 @@ import { AddressesService } from "../addresses/addresses.service";
 import { ShippingMethodsService } from "../shipping-methods/shipping-methods.service";
 import { UsersService } from "../users/users.service";
 import { CrmService } from "../crm/crm.service";
+import { CouponsService } from "../coupons/coupons.service";
 import { ConfigService } from "@nestjs/config";
 import { toJalaliYmd } from "../../common/utils/jalali";
+import { AuditLogService } from "../audit-log/audit-log.service";
+import {
+  ATTRIBUTION_PORT,
+  EMPTY_ATTRIBUTION,
+  type AttributionPort,
+  type OrderAttributionResult,
+} from "../../common/contracts/attribution.contract";
+import {
+  ORDER_CREATED,
+  ORDER_PAID,
+  ORDER_STATUS_CHANGED,
+} from "../../common/contracts/order-events.contract";
+import { EventBus } from "../../common/events/event-bus";
+import {
+  LOYALTY_PORT,
+  type LoyaltyPort,
+} from "../../common/contracts/loyalty.contract";
+import {
+  WALLET_PORT,
+  type WalletPort,
+} from "../../common/contracts/wallet.contract";
+import { ProductsService } from "../products/products.service";
+
+/**
+ * The checkout never waits longer than this on attribution: past it the order is placed with no
+ * channel rather than delayed on its way to the payment gateway.
+ */
+const ATTRIBUTION_TIMEOUT_MS = 1500;
 
 /**
  * The cart held nothing to order. Its own type so callers can react to exactly this case —
@@ -83,10 +129,6 @@ export class OrdersService {
     private readonly couponRepository: Repository<Coupon>,
     @InjectRepository(CouponUsage)
     private readonly couponUsageRepository: Repository<CouponUsage>,
-    @InjectRepository(UserLoyalty)
-    private readonly userLoyaltyRepository: Repository<UserLoyalty>,
-    @InjectRepository(PointTransaction)
-    private readonly pointTransactionRepository: Repository<PointTransaction>,
     private readonly dataSource: DataSource,
     private readonly petsService: PetsService,
     private readonly smsNotifications: SmsNotificationsService,
@@ -96,9 +138,35 @@ export class OrdersService {
     private readonly usersService: UsersService,
     private readonly crmService: CrmService,
     private readonly config: ConfigService,
+    private readonly auditLog: AuditLogService,
+    @Inject(ATTRIBUTION_PORT) private readonly attribution: AttributionPort,
+    private readonly events: EventBus,
+    private readonly couponsService: CouponsService,
+    @Inject(LOYALTY_PORT) private readonly loyalty: LoyaltyPort,
+    @Inject(WALLET_PORT) private readonly wallet: WalletPort,
+    private readonly productsService: ProductsService,
+    private readonly inventory:InventoryService,
   ) {}
 
+  /**
+   * Stock just changed in the database (reserved by a new order or returned by a cancelled one);
+   * drops the cached products so the product pages stop showing the old number. Runs after the
+   * transaction commits and is not awaited: a cache miss must never fail or slow the order.
+   */
+  private refreshProductCaches(productIds: (string | null | undefined)[]): void {
+    const ids = productIds.filter((id): id is string => !!id);
+    void this.productsService.invalidateProductsById(ids).catch((error) => {
+      this.logger.warn(
+        `Product cache refresh after a stock change failed: ${(error as Error).message}`,
+      );
+    });
+  }
+
   async createFromCart(user: User, dto: CreateOrderDto): Promise<Order> {
+    // Started first and awaited only before the transaction, so it overlaps the cart and
+    // shipping reads instead of adding to them. It never rejects.
+    const attributionPromise = this.resolveAttribution(dto.visitorId, user.id);
+
     // Only the ids/quantities and coupon state are needed here — a single lightweight query
     // instead of pulling every product, image, and discount that is never read.
     const cart = await this.cartService.getCheckoutSnapshot(user.id);
@@ -113,6 +181,13 @@ export class OrdersService {
       dto.shippingMethod,
       dto.shippingAddress?.city ?? "",
     );
+    if (dto.shippingAddress) {
+      assertDeliveryAddress(dto.shippingAddress, shippingMethod, {
+        requirePostalCode: true,
+      });
+    }
+
+    const attribution = await attributionPromise;
 
     const createdOrder = await this.dataSource.transaction(async (manager) => {
       // Pricing, cost snapshots and the stock reservation are shared with the admin's manual
@@ -135,18 +210,15 @@ export class OrdersService {
         }
       }
 
-      // Apply loyalty points
-      let pointsRedeemedAmount = 0;
-      if (dto.pointsToRedeem && dto.pointsToRedeem > 0) {
-        const loyalty = await manager.findOne(UserLoyalty, {
-          where: { userId: user.id },
-        });
-        if (loyalty && loyalty.availablePoints >= dto.pointsToRedeem) {
-          pointsRedeemedAmount = dto.pointsToRedeem / 100; // 100 points = 1 currency unit
-          discountAmount += pointsRedeemedAmount;
-          // Spending loyalty points is deferred to confirmPaidOrder (after a successful payment).
-        }
-      }
+      // Club points: the club decides whether they are accepted and what they are worth. Only
+      // the accepted points are stored, so a refused redemption is never charged at payment.
+      // Spending them is deferred to confirmPaidOrder (after a successful payment).
+      const points = await this.loyalty.quoteCheckoutRedemption(
+        manager,
+        user.id,
+        dto.pointsToRedeem ?? 0,
+      );
+      discountAmount += points.amount;
 
       const finalAmount = Math.max(0, totalAmount - discountAmount);
 
@@ -160,14 +232,19 @@ export class OrdersService {
           discountAmount,
           finalAmount,
           couponCode: appliedCouponCode,
-          pointsRedeemed: dto.pointsToRedeem ?? 0,
+          pointsRedeemed: points.points,
+          pointsDiscountAmount: points.amount,
           shippingAddress: dto.shippingAddress,
           shippingMethod: shippingMethod?.slug,
           shippingMethodLabel: shippingMethod?.label,
+          channel: attribution.channel,
+          firstChannel: attribution.firstChannel,
+          campaign: attribution.campaign,
           items: orderItems as OrderItem[],
         }),
       );
 
+      await this.inventory.reserve(manager,order,dto.warehouseId ?? cart.warehouseId);
       // Save the recipient's first/last name on the user profile to pre-fill future orders
       const sa = dto.shippingAddress;
       if (sa) {
@@ -197,17 +274,35 @@ export class OrdersService {
       // invariant that only the admin paths ever put a cost price on an order.
       for (const item of order.items ?? []) delete item.unitPurchasePrice;
 
+      // Wallet: set aside what the balance covers, in this transaction, so the same money cannot
+      // also go to another order before this one is paid. The gateway is asked only for the rest.
+      if (dto.useWallet && finalAmount > 0) {
+        const held = await this.wallet.holdForOrder(manager, {
+          userId: user.id,
+          orderId: order.id,
+          orderNumber,
+          amount: finalAmount,
+        });
+        if (held > 0) {
+          await manager.update(Order, order.id, { walletAmount: held });
+          order.walletAmount = held;
+        }
+      }
+
       // Clear the cart right after the order is created (stock is already reserved).
       await manager.delete(CartItem, { cartId: cart.id });
       return order;
     });
+
+    this.refreshProductCaches((createdOrder.items ?? []).map((i) => i.productId));
+    this.publishCreated(createdOrder, attribution);
 
     // Save the pet name in the pets table. Fire-and-forget: its result is unused and its failure
     // was already ignored, so awaiting it only delayed the redirect to the payment gateway.
     const petName = dto.shippingAddress?.petName;
     if (typeof petName === "string" && petName.trim()) {
       void this.petsService
-        .ensureByName(user.id, petName)
+        .ensureByName(user.id, petName, dto.shippingAddress?.petType)
         .catch((e) => this.logger.warn(`ensureByName failed: ${e}`));
     }
 
@@ -228,6 +323,199 @@ export class OrdersService {
     }
 
     return createdOrder;
+  }
+
+  /**
+   * A storefront order placed without signing in (allowed only while `orders.requireLogin` is
+   * off — PaymentService checks that before calling this).
+   *
+   * It mirrors `createFromCart` — same pricing, stock reservation, shipping checks, attribution
+   * and payment window — except that the lines come from the browser (a guest's cart is not on
+   * the server) and the owner is the account behind the typed phone, created on the spot when
+   * there is none. Nobody has proven they own that number, so an existing account gains the order
+   * and nothing else: its names, address book and pets are left alone, and no points are spent.
+   *
+   * The order carries a payment-link token from the start: the guest has no session to reach the
+   * signed-in order page with, so `/p/<token>` is where they follow and, if needed, re-pay it.
+   *
+   * `beforeCreate` runs once the owner is known and before anything is reserved — the caller's
+   * own admission rules (PaymentService caps unpaid orders per phone there).
+   */
+  async createGuestOrder(
+    dto: GuestCheckoutDto,
+    beforeCreate?: (userId: string) => Promise<void>,
+  ): Promise<{ order: Order; customer: User }> {
+    // Checked before anything is written: without a storefront address the guest could never
+    // get back to an order that is holding stock.
+    this.assertStorefrontConfigured();
+
+    const customer = await this.usersService.findOrCreateByPhone(
+      dto.phone,
+      {
+        firstName: dto.shippingAddress.firstName,
+        lastName: dto.shippingAddress.lastName,
+      },
+      { newAccountsOnly: true },
+    );
+    if (!customer.isActive) {
+      throw new BadRequestException(
+        "ثبت سفارش با این شماره ممکن نیست؛ با پشتیبانی تماس بگیرید",
+      );
+    }
+    await beforeCreate?.(customer.id);
+
+    const attributionPromise = this.resolveAttribution(
+      dto.visitorId,
+      customer.id,
+    );
+
+    const shippingMethod = await this.shippingMethodsService.resolveForCheckout(
+      dto.shippingMethod,
+      dto.shippingAddress.city,
+    );
+    assertDeliveryAddress(dto.shippingAddress, shippingMethod, {
+      requirePostalCode: true,
+    });
+
+    // Quoted before the transaction, the way a signed-in cart stores its coupon when it is
+    // applied; usage is recorded only once the order is paid (confirmPaidOrder).
+    const coupon = dto.couponCode?.trim()
+      ? await this.couponsService.quoteForGuest(
+          dto.couponCode.trim(),
+          customer.id,
+          dto.items,
+        )
+      : null;
+
+    const attribution = await attributionPromise;
+
+    const createdOrder = await this.dataSource.transaction(async (manager) => {
+      const { items, totalAmount } = await this.buildAndReserveLines(
+        manager,
+        dto.items,
+      );
+      const discountAmount = Math.min(coupon?.discount ?? 0, totalAmount);
+      const orderNumber = await this.nextOrderNumber(manager);
+      const token = await this.allocatePaymentLinkToken(manager);
+
+      const order = await manager.save(
+        manager.create(Order, {
+          userId: customer.id,
+          orderNumber,
+          totalAmount,
+          discountAmount,
+          finalAmount: Math.max(0, totalAmount - discountAmount),
+          couponCode: discountAmount > 0 ? coupon?.code : undefined,
+          pointsRedeemed: 0,
+          source: OrderSource.GUEST,
+          shippingAddress: dto.shippingAddress,
+          shippingMethod: shippingMethod?.slug,
+          shippingMethodLabel: shippingMethod?.label,
+          channel: attribution.channel,
+          firstChannel: attribution.firstChannel,
+          campaign: attribution.campaign,
+          items: items as OrderItem[],
+          paymentLinkToken: token,
+          paymentLinkExpiresAt: paymentDeadline(new Date()),
+        }),
+      );
+
+      await this.inventory.reserve(manager,order,dto.warehouseId);
+      // Same invariant as createFromCart: only the admin paths ever hand out a cost price.
+      for (const item of order.items ?? []) delete item.unitPurchasePrice;
+      return order;
+    });
+
+    this.refreshProductCaches((createdOrder.items ?? []).map((i) => i.productId));
+    this.publishCreated(createdOrder, attribution);
+    return { order: createdOrder, customer };
+  }
+
+  /**
+   * Unpaid guest orders placed for one phone within the last hour. A guest checkout needs no
+   * proof of the number, so this caps how much stock one number can hold up, and how many texts
+   * it can be sent, before anyone pays.
+   */
+  async countRecentUnpaidGuestOrders(userId: string): Promise<number> {
+    return this.orderRepository.count({
+      where: {
+        userId,
+        source: OrderSource.GUEST,
+        status: OrderStatus.AWAITING_PAYMENT,
+        createdAt: MoreThanOrEqual(new Date(Date.now() - 60 * 60 * 1000)),
+      },
+    });
+  }
+
+  /** Where the order is credited to. Bounded in time and never throws (see ATTRIBUTION_TIMEOUT_MS). */
+  private async resolveAttribution(
+    visitorId: string | undefined,
+    userId: string,
+  ): Promise<OrderAttributionResult> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.attribution.resolveForOrder({ visitorId, userId }),
+        new Promise<OrderAttributionResult>((resolve) => {
+          timer = setTimeout(() => resolve(EMPTY_ATTRIBUTION), ATTRIBUTION_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (e) {
+      this.logger.warn(`attribution failed: ${e}`);
+      return EMPTY_ATTRIBUTION;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private publishCreated(order: Order, attribution: OrderAttributionResult): void {
+    this.events.publish(ORDER_CREATED, {
+      orderId: order.id,
+      userId: order.userId,
+      channel: attribution.channel,
+      firstChannel: attribution.firstChannel,
+      campaign: attribution.campaign,
+      creditedVisitId: attribution.creditedVisitId,
+      firstVisitId: attribution.firstVisitId,
+      amount: Number(order.finalAmount),
+      createdAt: order.createdAt ?? new Date(),
+    });
+  }
+
+  /**
+   * Announces a payment, once it is committed. Reads the order back because the gateway path
+   * only holds its id; whether it is the customer's first purchase is decided here, where the
+   * orders live, so subscribers never query this table. Never throws.
+   */
+  async publishPaid(orderId: string): Promise<void> {
+    try {
+      const order = await this.orderRepository.findOne({
+        where: { id: orderId },
+        select: {
+          id: true,
+          userId: true,
+          finalAmount: true,
+          paidAt: true,
+          channel: true,
+          firstChannel: true,
+        },
+      });
+      if (!order?.paidAt) return;
+      const paidBefore = await this.orderRepository.exists({
+        where: { userId: order.userId, id: Not(order.id), paidAt: Not(IsNull()) },
+      });
+      this.events.publish(ORDER_PAID, {
+        orderId: order.id,
+        userId: order.userId,
+        amount: Number(order.finalAmount),
+        paidAt: order.paidAt,
+        channel: order.channel ?? null,
+        firstChannel: order.firstChannel ?? null,
+        isFirstPurchase: !paidBefore,
+      });
+    } catch (e) {
+      this.logger.warn(`publishing order.paid failed: ${e}`);
+    }
   }
 
   /**
@@ -273,6 +561,7 @@ export class OrdersService {
 
     const products = await manager.find(Product, {
       where: { id: In(productIds) },
+      order: { id: "ASC" },
       lock: { mode: "pessimistic_write" },
     });
     const productById = new Map(products.map((p) => [p.id, p]));
@@ -315,8 +604,12 @@ export class OrdersService {
           `محصول «${product.name}» دیگر در دسترس نیست`,
         );
       }
-      if (product.stock < quantity) {
-        throw new BadRequestException(`موجودی «${product.name}» کافی نیست`);
+      if (!inventoryEnabled() && product.stock < quantity) {
+        throw new BadRequestException(
+          product.stock <= 0
+            ? `«${product.name}» در حال حاضر موجود نیست`
+            : `موجودی «${product.name}» کمتر از تعداد درخواستی شماست`,
+        );
       }
     }
 
@@ -350,6 +643,7 @@ export class OrdersService {
       });
     }
 
+    if (inventoryEnabled()) return {items,totalAmount};
     // Reserve every line at once. One round trip instead of one per line — inside a transaction
     // those run serially on a single connection, so the cost added up.
     const stockParams: Record<string, string | number | string[]> = {
@@ -401,6 +695,10 @@ export class OrdersService {
       dto.shippingMethod,
       dto.shippingAddress.city,
     );
+    // Postal code stays optional for admins, who often take the order before they have it.
+    assertDeliveryAddress(dto.shippingAddress, shippingMethod, {
+      requirePostalCode: false,
+    });
 
     const offline = dto.payment.mode === ManualOrderPaymentMode.OFFLINE;
     if (offline && !dto.payment.method) {
@@ -440,6 +738,8 @@ export class OrdersService {
           pointsRedeemed: 0,
           source: OrderSource.ADMIN,
           createdById: admin.id,
+          channel: dto.channel ?? "manual",
+          firstChannel: dto.channel ?? "manual",
           adminNote: dto.adminNote?.trim() || undefined,
           shippingAddress: dto.shippingAddress,
           shippingMethod: shippingMethod?.slug,
@@ -455,6 +755,7 @@ export class OrdersService {
         }),
       );
 
+      await this.inventory.reserve(manager,order,dto.warehouseId);
       if (offline) {
         await this.recordOfflinePayment(manager, order, {
           method: dto.payment.method!,
@@ -466,13 +767,38 @@ export class OrdersService {
       return order;
     });
 
+    this.refreshProductCaches((createdOrder.items ?? []).map((i) => i.productId));
     if (offline) this.recordPurchaseInBackground(createdOrder);
+
+    this.publishCreated(createdOrder, {
+      ...EMPTY_ATTRIBUTION,
+      channel: createdOrder.channel ?? null,
+      firstChannel: createdOrder.firstChannel ?? null,
+    });
+    if (offline) void this.publishPaid(createdOrder.id);
+
+    this.auditLog.record({
+      action: "order.manual_create",
+      entityType: "order",
+      entityId: createdOrder.id,
+      entityLabel: createdOrder.orderNumber,
+      meta: {
+        customerId: customer.id,
+        customerPhone: customer.phone,
+        itemsCount: dto.items.length,
+        totalAmount: Number(createdOrder.totalAmount),
+        discountAmount: Number(createdOrder.discountAmount),
+        finalAmount: Number(createdOrder.finalAmount),
+        paymentMode: dto.payment.mode,
+        ...(offline ? { paymentMethod: dto.payment.method } : {}),
+      },
+    });
 
     // Same fire-and-forget bookkeeping as a storefront order: the pet the food is for.
     const petName = dto.shippingAddress.petName;
     if (typeof petName === "string" && petName.trim()) {
       void this.petsService
-        .ensureByName(customer.id, petName)
+        .ensureByName(customer.id, petName, dto.shippingAddress.petType)
         .catch((e) => this.logger.warn(`ensureByName failed: ${e}`));
     }
 
@@ -531,6 +857,12 @@ export class OrdersService {
       paymentLinkToken: token,
       paymentLinkExpiresAt: expiresAt,
     });
+    this.auditLog.record({
+      action: "order.payment_link_issue",
+      entityType: "order",
+      entityId: order.id,
+      entityLabel: order.orderNumber,
+    });
     return { token, url: this.paymentLinkUrl(token), expiresAt };
   }
 
@@ -568,6 +900,13 @@ export class OrdersService {
         "قالب پیامکِ لینک پرداخت فعال نیست؛ از بخش پیامک‌ها آن را بسازید و فعال کنید",
       );
     }
+    this.auditLog.record({
+      action: "order.payment_link_sms",
+      entityType: "order",
+      entityId: order.id,
+      entityLabel: order.orderNumber,
+      meta: { phone: order.user.phone },
+    });
     return { sent, url: this.paymentLinkUrl(token), phone: order.user.phone };
   }
 
@@ -658,6 +997,21 @@ export class OrdersService {
 
     const paid = await this.findByIdAdmin(orderId);
     this.recordPurchaseInBackground(paid);
+    void this.publishPaid(paid.id);
+    this.auditLog.record({
+      action: "order.mark_paid_offline",
+      entityType: "order",
+      entityId: paid.id,
+      entityLabel: paid.orderNumber,
+      changes: {
+        status: { from: OrderStatus.AWAITING_PAYMENT, to: paid.status },
+      },
+      meta: {
+        method: input.method,
+        note: input.note,
+        amount: Number(paid.finalAmount),
+      },
+    });
     // The same status SMS every other status change sends; its failure must not undo the payment.
     try {
       await this.smsNotifications.sendOrderStatus(paid);
@@ -695,7 +1049,7 @@ export class OrdersService {
         orderId: order.id,
         userId: order.userId,
         amount: Number(order.finalAmount),
-        gateway: "offline",
+        gateway: PaymentGateway.OFFLINE,
         source: PaymentSource.OFFLINE,
         method: input.method,
         note: input.note?.trim() || undefined,
@@ -747,7 +1101,7 @@ export class OrdersService {
       });
       if (coupon) {
         const couponDiscount =
-          Number(order.discountAmount) - (order.pointsRedeemed ?? 0) / 100;
+          Number(order.discountAmount) - Number(order.pointsDiscountAmount ?? 0);
         await manager.save(
           manager.create(CouponUsage, {
             couponId: coupon.id,
@@ -759,28 +1113,38 @@ export class OrdersService {
       }
     }
 
-    // 2) Spend loyalty points
+    // 2) Spend club points (in this transaction, so they go exactly when the order is paid)
     if (order.pointsRedeemed && order.pointsRedeemed > 0) {
-      const loyalty = await manager.findOne(UserLoyalty, {
-        where: { userId: order.userId },
+      await this.loyalty.spendForOrder(manager, {
+        userId: order.userId,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        points: order.pointsRedeemed,
       });
-      if (loyalty && loyalty.availablePoints >= order.pointsRedeemed) {
-        await manager.update(UserLoyalty, loyalty.id, {
-          availablePoints: loyalty.availablePoints - order.pointsRedeemed,
-          totalPoints: loyalty.totalPoints - order.pointsRedeemed,
-        });
-        await manager.save(
-          manager.create(PointTransaction, {
-            userId: order.userId,
-            points: -order.pointsRedeemed,
-            type: PointTransactionType.REDEEM,
-            reason: "Points redeemed on order",
-          }),
-        );
-      }
     }
 
-    // 3) Finalize the order (cart was already cleared at order creation)
+    // 3) Charge the wallet share held at order creation, and record it as a payment of its own so
+    //    the order's payments add up to what it cost.
+    const walletAmount = Number(order.walletAmount ?? 0);
+    if (walletAmount > 0) {
+      await this.wallet.captureForOrder(manager, {
+        userId: order.userId,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+      });
+      await manager.save(
+        manager.create(Payment, {
+          orderId: order.id,
+          userId: order.userId,
+          amount: walletAmount,
+          gateway: PaymentGateway.WALLET,
+          source: PaymentSource.STOREFRONT,
+          status: PaymentStatus.PAID,
+        }),
+      );
+    }
+
+    // 4) Finalize the order (cart was already cleared at order creation)
     await manager.update(Order, order.id, {
       status: OrderStatus.PAID,
       paidAt,
@@ -798,18 +1162,18 @@ export class OrdersService {
     const cancellationReasonId =
       reasonId ?? (await this.reasonsService.getNonPaymentReasonId());
 
-    await this.dataSource.transaction(async (manager) => {
+    const cancelled = await this.dataSource.transaction(async (manager) => {
       const order = await manager.findOne(Order, {
         where: { id: orderId },
         lock: { mode: "pessimistic_write" },
       });
-      if (!order || order.status !== OrderStatus.AWAITING_PAYMENT) return;
+      if (!order || order.status !== OrderStatus.AWAITING_PAYMENT) return null;
 
       const items = await manager.find(OrderItem, {
         where: { orderId: order.id },
       });
-      // Return the reserved stock (mirror of the reservation in createFromCart).
-      for (const item of items) {
+      if (order.warehouseId) await this.inventory.orderChange(manager,order,'release');
+      else for (const item of items) {
         if (!item.productId) continue;
         await manager.increment(
           Product,
@@ -819,12 +1183,31 @@ export class OrdersService {
         );
       }
 
+      // Wallet money set aside for it is spendable again.
+      await this.wallet.releaseForOrder(manager, order.id);
+
+      const now = new Date();
       await manager.update(Order, order.id, {
         status: OrderStatus.CANCELLED,
         cancellationReasonId,
-        cancelledAt: new Date(),
+        cancelledAt: now,
       });
+      return {
+        at: now,
+        userId: order.userId,
+        productIds: items.map((item) => item.productId),
+      };
     });
+
+    if (cancelled) {
+      this.refreshProductCaches(cancelled.productIds);
+      this.events.publish(ORDER_STATUS_CHANGED, {
+        orderId,
+        userId: cancelled.userId,
+        status: OrderStatus.CANCELLED,
+        at: cancelled.at,
+      });
+    }
   }
 
   async findUserOrders(userId: string, page = 1, limit = 20) {
@@ -838,16 +1221,127 @@ export class OrdersService {
     return paginated(orders, total, page, limit);
   }
 
-  /** List of all orders (admin) */
-  async findAllOrders(page = 1, limit = 20) {
-    const [orders, total] = await this.orderRepository.findAndCount({
-      relations: { items: true, user: true, cancellationReason: true },
+  /**
+   * The customer's newest unpaid order, for the storefront's payment reminder. No age filter:
+   * orders past the payment window are cancelled by `OrdersExpiryService`.
+   */
+  async findPendingPayment(userId: string) {
+    const order = await this.orderRepository.findOne({
+      where: { userId, status: OrderStatus.AWAITING_PAYMENT },
+      select: { id: true, orderNumber: true, finalAmount: true, createdAt: true },
       order: { createdAt: "DESC" },
-      skip: (page - 1) * limit,
-      take: limit,
     });
-    await this.attachProfit(orders);
-    this.attachPaymentUrl(orders);
+    if (!order) return null;
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber ?? null,
+      finalAmount: Number(order.finalAmount),
+      payableUntil: paymentDeadline(order.createdAt),
+    };
+  }
+
+  /**
+   * Shared predicates of the admin order list. Kept apart from the query itself so the count,
+   * the id page and the hydration all filter on exactly the same set.
+   *
+   * `o.user` is joined without being selected: the search matches the customer's phone and name,
+   * and a ManyToOne join adds no extra rows, so it is safe inside a counted or limited query.
+   */
+  private applyAdminOrderFilters(
+    qb: SelectQueryBuilder<Order>,
+    dto: ListAdminOrdersDto,
+  ): void {
+    qb.leftJoin("o.user", "customer");
+    if (dto.status) qb.andWhere("o.status = :status", { status: dto.status });
+    if (dto.from) qb.andWhere("o.createdAt >= :from", { from: dto.from });
+    if (dto.to) qb.andWhere("o.createdAt <= :to", { to: dto.to });
+    if (dto.channel === "unknown") qb.andWhere("o.channel IS NULL");
+    else if (dto.channel) qb.andWhere("o.channel = :channel", { channel: dto.channel });
+    const search = dto.search?.trim();
+    if (!search) return;
+    // Full names are matched as "first last" so a search for the whole name still hits.
+    qb.andWhere(
+      new Brackets((w) =>
+        w
+          .where("o.orderNumber ILIKE :q")
+          .orWhere("customer.phone ILIKE :q")
+          .orWhere(
+            "concat_ws(' ', o.shipping_address->>'firstName', o.shipping_address->>'lastName') ILIKE :q",
+          )
+          .orWhere(
+            "concat_ws(' ', customer.firstName, customer.lastName) ILIKE :q",
+          ),
+      ),
+      { q: `%${search}%` },
+    );
+  }
+
+  /** One page of order ids, newest first — one row per order, never per order line. */
+  private async findAdminOrderIds(
+    dto: ListAdminOrdersDto,
+    page: number,
+    limit: number,
+  ): Promise<string[]> {
+    const qb = this.orderRepository
+      .createQueryBuilder("o")
+      .select("o.id", "id")
+      .offset((page - 1) * limit)
+      .limit(limit);
+    this.applyAdminOrderFilters(qb, dto);
+    // The id breaks the tie: orders created in the same instant would otherwise come back in an
+    // arbitrary order and could repeat across pages or never show up at all.
+    qb.orderBy("o.createdAt", "DESC").addOrderBy("o.id", "DESC");
+    const rows = await qb.getRawMany<{ id: string }>();
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * List of all orders (admin).
+   *
+   * Counting and paging happen on a query that joins nothing multiplying rows, so both work in
+   * orders rather than order lines; only the hydration below joins `items`, and it is bounded to
+   * the ids of this page. Paginating the joined query instead — as this used to — spent a page
+   * slot per order line, so a filtered list came back as many pages holding one or two orders.
+   */
+  async findAllOrders(dto: ListAdminOrdersDto) {
+    let page = dto.page ?? 1;
+    const limit = dto.limit ?? 20;
+
+    const countQb = this.orderRepository
+      .createQueryBuilder("o")
+      .select("COUNT(1)", "count");
+    this.applyAdminOrderFilters(countQb, dto);
+
+    const [countRow, firstIds] = await Promise.all([
+      countQb.getRawOne<{ count: string }>(),
+      this.findAdminOrderIds(dto, page, limit),
+    ]);
+    const total = Number(countRow?.count ?? 0);
+
+    // A page number left over from a wider filter would hand back an empty table; the last page
+    // of the narrowed result is shown instead, and the response says which page it really is.
+    const totalPages = limit > 0 ? Math.ceil(total / limit) : 1;
+    let ids = firstIds;
+    if (total > 0 && page > totalPages) {
+      page = totalPages;
+      ids = await this.findAdminOrderIds(dto, page, limit);
+    }
+
+    let orders: Order[] = [];
+    if (ids.length) {
+      orders = await this.orderRepository
+        .createQueryBuilder("o")
+        .leftJoinAndSelect("o.items", "items")
+        .leftJoinAndSelect("o.user", "customer")
+        .leftJoinAndSelect("o.cancellationReason", "cancellationReason")
+        .whereInIds(ids)
+        .orderBy("o.createdAt", "DESC")
+        .addOrderBy("o.id", "DESC")
+        .getMany();
+      await this.attachProfit(orders);
+      await this.attachAdminOrderFields(orders);
+      this.attachPaymentUrl(orders);
+    }
     return paginated(orders, total, page, limit);
   }
 
@@ -859,8 +1353,72 @@ export class OrdersService {
   async findByIdAdmin(id: string): Promise<Order> {
     const order = await this.findById(id);
     await this.attachProfit([order]);
+    await this.attachAdminOrderFields([order]);
     this.attachPaymentUrl([order]);
     return order;
+  }
+
+  /**
+   * Replaces the internal note of an order. An empty note clears it: the null is written
+   * explicitly, since `update()` would skip an undefined value and keep the old text.
+   */
+  async updateAdminNote(
+    id: string,
+    note: string | null | undefined,
+  ): Promise<{ id: string; adminNote: string | null }> {
+    const adminNote = note?.trim() || null;
+    const result = await this.orderRepository.update(id, { adminNote });
+    if (!result.affected) throw new NotFoundException("سفارش یافت نشد");
+    // The previous note is a select:false column and is not loaded here; only the new text is kept.
+    this.auditLog.record({
+      action: "order.note_update",
+      entityType: "order",
+      entityId: id,
+      changes: { adminNote: { to: adminNote } },
+    });
+    return { id, adminNote };
+  }
+
+  /**
+   * Read the hidden note and successful payment methods together, outside the item join.
+   */
+  private async attachAdminOrderFields(orders: Order[]): Promise<void> {
+    if (!orders.length) return;
+    const ids = orders.map((order) => order.id);
+    const rows = await this.orderRepository
+      .createQueryBuilder("o")
+      .select("o.id", "id")
+      .addSelect("o.adminNote", "adminNote")
+      .leftJoin(Payment, "p", "p.orderId = o.id AND p.status = :paidStatus", {
+        paidStatus: PaymentStatus.PAID,
+      })
+      .addSelect("p.gateway", "gateway")
+      .addSelect("p.method", "method")
+      .where("o.id IN (:...ids)", { ids })
+      .orderBy("p.createdAt", "ASC")
+      .addOrderBy("p.id", "ASC")
+      .getRawMany<{
+        id: string;
+        adminNote: string | null;
+        gateway: PaymentGateway | null;
+        method: PaymentMethod | null;
+      }>();
+
+    const noteByOrder = new Map(rows.map((row) => [row.id, row.adminNote]));
+    const methodsByOrder = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (!row.gateway) continue;
+      const method = row.gateway === PaymentGateway.OFFLINE
+        ? row.method ?? PaymentGateway.OFFLINE
+        : row.gateway;
+      const methods = methodsByOrder.get(row.id) ?? new Set<string>();
+      methods.add(method);
+      methodsByOrder.set(row.id, methods);
+    }
+    for (const order of orders) {
+      order.adminNote = noteByOrder.get(order.id) ?? null;
+      order.paymentMethods = Array.from(methodsByOrder.get(order.id) ?? []);
+    }
   }
 
   /** Fills in the shareable payment URL of every order that still has a live link. */
@@ -961,12 +1519,27 @@ export class OrdersService {
     }
   }
 
+  /**
+   * Runs before a paid order is cancelled or refunded, so a gateway that has to be told (Torob Pay
+   * keeps charging instalments otherwise) can refuse the change by throwing. Registered by the
+   * payment module, which depends on this one and so cannot be injected here.
+   */
+  private readonly paidOrderCancelHooks: ((orderId: string) => Promise<void>)[] = [];
+
+  registerPaidOrderCancelHook(hook: (orderId: string) => Promise<void>): void {
+    this.paidOrderCancelHooks.push(hook);
+  }
+
   async updateStatus(
     id: string,
     status: OrderStatus,
     reasonId?: string,
+    walletRefund?: { amount?: number },
+    actorId?:string,
+    shipment?:{warehouseId:string;key:string;trackingCode?:string},
   ): Promise<Order> {
     const order = await this.findById(id);
+    if (shipment && order.warehouseId!==shipment.warehouseId) throw new NotFoundException();
 
     // The payment state is owned by the gateway, not the dashboard: admins may never
     // set an order to PAID or AWAITING_PAYMENT manually.
@@ -992,6 +1565,7 @@ export class OrdersService {
       // Cancelling an unpaid order must return its reserved stock to inventory.
       await this.cancelUnpaidOrder(id, reasonId);
       const cancelled = await this.findById(id);
+      this.recordStatusChange(order, status, reasonId);
       try {
         await this.smsNotifications.sendOrderStatus(cancelled);
       } catch {
@@ -1000,12 +1574,68 @@ export class OrdersService {
       return cancelled;
     }
 
+    const leavesPaidOrder =
+      (status === OrderStatus.CANCELLED || status === OrderStatus.REFUNDED) &&
+      order.status !== OrderStatus.CANCELLED &&
+      order.status !== OrderStatus.REFUNDED;
+    // Money back to the wallet only when the order is leaving the paid states, and never more
+    // than the customer paid for it.
+    const refundAmount = walletRefund
+      ? Math.round(walletRefund.amount ?? Number(order.finalAmount))
+      : 0;
+    if (walletRefund) {
+      if (!leavesPaidOrder) {
+        throw new BadRequestException(
+          "برگشت وجه به کیف پول فقط هنگام لغو یا مرجوعی سفارش پرداخت‌شده ممکن است",
+        );
+      }
+      if (!(refundAmount > 0) || refundAmount > Number(order.finalAmount)) {
+        throw new BadRequestException(
+          "مبلغ برگشت به کیف پول باید بیشتر از صفر و حداکثر برابر مبلغ سفارش باشد",
+        );
+      }
+    }
+
+    if (leavesPaidOrder) {
+      for (const hook of this.paidOrderCancelHooks) await hook(id);
+    }
+
     const patch =
       status === OrderStatus.CANCELLED
         ? { status, cancellationReasonId: reasonId, cancelledAt: new Date() }
         : { status };
-    await this.orderRepository.update(id, patch);
+    const changed = await this.dataSource.transaction(async manager => {
+      const current=await manager.findOne(Order,{where:{id},lock:{mode:'pessimistic_write'}});
+      if(!current || (shipment && current.warehouseId!==shipment.warehouseId)) throw new NotFoundException();
+      if(shipment && await this.inventory.checkShipmentReplay(manager,current,actorId!,shipment)) return false;
+      if(current.status!==order.status) throw new ConflictException('ORDER_STATE_CONFLICT');
+      if(current.warehouseId) {
+        const terminal=[OrderStatus.CANCELLED,OrderStatus.REFUNDED];
+        if(current.status===status && !walletRefund) return false;
+        if(terminal.includes(current.status) || (current.shippedAt && ![OrderStatus.DELIVERED,...terminal].includes(status)) ||
+            (status===OrderStatus.DELIVERED && !current.shippedAt)) throw new ConflictException('ORDER_STATE_CONFLICT');
+        if(status===OrderStatus.SHIPPED) {
+          if(!actorId || current.shippedAt) throw new ConflictException('ORDER_STATE_CONFLICT');
+          await this.inventory.orderChange(manager,current,'ship',actorId,shipment?.key);
+          await manager.update(Order,id,{shippedAt:new Date(),shippedBy:actorId,trackingCode:shipment?.trackingCode});
+        } else if(terminal.includes(status) && !current.shippedAt) {
+          await this.inventory.orderChange(manager,current,'release',actorId);
+        }
+      }
+      await manager.update(Order,id,patch);
+      if(refundAmount>0) await this.wallet.refundOrder(manager,{userId:order.userId,orderId:id,orderNumber:order.orderNumber,amount:refundAmount});
+      return true;
+    });
+    if(!changed) return this.findById(id);
+    if(order.warehouseId) this.refreshProductCaches((order.items??[]).map(i=>i.productId));
+    this.events.publish(ORDER_STATUS_CHANGED, {
+      orderId: id,
+      userId: order.userId,
+      status,
+      at: new Date(),
+    });
     const updated = await this.findById(id);
+    this.recordStatusChange(order, status, reasonId, refundAmount);
     // Status-change SMS — its failure must not break the status update
     try {
       await this.smsNotifications.sendOrderStatus(updated);
@@ -1013,5 +1643,52 @@ export class OrdersService {
       /* noop */
     }
     return updated;
+  }
+
+  /**
+   * Activity-log entry of a manual status change. Written here rather than in
+   * `cancelUnpaidOrder`, which the expiry job also calls — an automatic cancellation is not an
+   * admin action.
+   */
+  private recordStatusChange(
+    order: Order,
+    status: OrderStatus,
+    reasonId?: string,
+    walletRefundAmount?: number,
+  ): void {
+    this.auditLog.record({
+      action: "order.status_change",
+      entityType: "order",
+      entityId: order.id,
+      entityLabel: order.orderNumber,
+      changes: { status: { from: order.status, to: status } },
+      meta:
+        reasonId || walletRefundAmount
+          ? {
+              ...(reasonId ? { cancellationReasonId: reasonId } : {}),
+              ...(walletRefundAmount ? { walletRefundAmount } : {}),
+            }
+          : null,
+    });
+  }
+}
+
+/**
+ * Rejects an order whose address is missing the parts its shipping method needs. A method with
+ * `requiresAddress` off (e.g. freight-terminal pickup) needs only the recipient and the city;
+ * every other method — and an order with no method at all — needs the street address and plaque,
+ * and the postal code when `requirePostalCode` is set.
+ */
+function assertDeliveryAddress(
+  sa: ShippingAddressSnapshot,
+  method: ShippingMethod | null,
+  opts: { requirePostalCode: boolean },
+): void {
+  if (method && method.requiresAddress === false) return;
+  if (!sa.address?.trim() || !sa.plaque?.trim()) {
+    throw new BadRequestException("آدرس کامل و پلاک برای این روش ارسال الزامی است");
+  }
+  if (opts.requirePostalCode && !/^\d{10}$/.test(sa.postalCode ?? "")) {
+    throw new BadRequestException("کد پستی باید ۱۰ رقم باشد");
   }
 }

@@ -1,3 +1,6 @@
+import { Patch, ConflictException } from "@nestjs/common";
+import { InventoryService } from "../inventory/inventory.service";
+import { SelectWarehouseDto } from "../inventory/inventory.dto";
 import { Controller, Get, Post, Put, Delete, Body, Param } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { CartService } from './cart.service';
@@ -15,8 +18,15 @@ import { User } from '../users/entities/user.entity';
 @ApiBearerAuth('access-token')
 @Controller('cart')
 export class CartController {
-  constructor(private readonly cartService: CartService) {}
+  constructor(private readonly cartService: CartService,private readonly inventory:InventoryService) {}
 
+  @Patch('warehouse')
+  async choose(@CurrentUser() user:User,@Body() dto:SelectWarehouseDto) {
+    const cart=await this.cartService.getCheckoutSnapshot(user.id);
+    const result=await this.inventory.availability(cart?.items ?? []);
+    if (!result.warehouses.some(w=>w.id===dto.warehouseId && w.eligible)) throw new ConflictException('CANNOT_FULFILL_CART');
+    return this.cartService.selectWarehouse(user.id,dto.warehouseId);
+  }
   @Get()
   @ApiOperation({ summary: 'Get user cart' })
   getCart(@CurrentUser() user: User) {

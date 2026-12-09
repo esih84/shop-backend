@@ -153,7 +153,7 @@ export class AuthService {
     const invalid = new UnauthorizedException(
       "شماره موبایل یا رمز عبور نادرست است",
     );
-    if (!user || !user.password || !user.isActive || user.role !== Role.ADMIN)
+    if (!user || !user.password || !user.isActive || ![Role.ADMIN, Role.STAFF].includes(user.role))
       throw invalid;
     if (!(await comparePassword(dto.password, user.password))) throw invalid;
 

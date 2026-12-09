@@ -4,7 +4,7 @@
  * as follows:  `@Transform(toNumber)`.
  */
 
-type TransformArg = { value: unknown };
+type TransformArg = { value: unknown; key?: string; obj?: Record<string, unknown> };
 
 /**
  * Converts an empty string to undefined so that during a partial edit (PartialType)
@@ -14,15 +14,21 @@ type TransformArg = { value: unknown };
 export const emptyToUndefined = ({ value }: TransformArg) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
-/** Converts a form string to boolean; empty value → undefined */
-export const toBoolean = ({ value }: TransformArg) =>
-  value === "" || value === undefined || value === null
+/**
+ * Converts a form string to boolean; empty value → undefined.
+ * Reads the raw input (`obj[key]`): with `enableImplicitConversion` the `value` handed to a
+ * transform is already `Boolean("false")`, which is true.
+ */
+export const toBoolean = ({ value, key, obj }: TransformArg) => {
+  const raw = key !== undefined && obj && key in obj ? obj[key] : value;
+  return raw === "" || raw === undefined || raw === null
     ? undefined
-    : value === "true" || value === true
+    : raw === "true" || raw === true
       ? true
-      : value === "false" || value === false
+      : raw === "false" || raw === false
         ? false
-        : value;
+        : raw;
+};
 
 /** Converts a form string to number; empty value → undefined */
 export const toNumber = ({ value }: TransformArg) =>

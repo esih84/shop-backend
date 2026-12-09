@@ -14,6 +14,8 @@ import { CartItem } from './cart-item.entity';
 
 @Entity('carts')
 export class Cart {
+  @Column('uuid',{name:'warehouse_id',nullable:true}) warehouseId?: string;
+
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
