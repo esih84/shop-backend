@@ -90,8 +90,8 @@ export interface SettingField {
 /**
  * The icons an admin can pick for a list row (menu items, about-page values, phone
  * numbers). Keys are stored as-is; the storefront and the panel each map them to a
- * lucide icon in one file (`shop_front/shared/lib/setting-icons.ts`,
- * `pet-food-shop-dashboard/features/settings/setting-icons.ts`) — keep all three in step.
+ * lucide icon in one file (`storefront/shared/lib/setting-icons.ts`,
+ * `admin/features/settings/setting-icons.ts`) — keep all three in step.
  */
 export const SETTING_ICONS: { value: string; label: string }[] = [
   { value: "home", label: "خانه" },

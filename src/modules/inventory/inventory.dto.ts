@@ -2,7 +2,7 @@ import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpt
 import { Type } from 'class-transformer';
 import { PartialType } from '@nestjs/swagger';
 import { AddCartItemDto } from '../cart/dto/cart.dto';
-import { permissions, Permission } from './access.service';
+import { permissions, type Permission } from './access.service';
 export class WarehouseDto {
   @IsString() @IsNotEmpty() @MaxLength(100) name:string;
   @IsString() @IsNotEmpty() @MaxLength(100) city:string;

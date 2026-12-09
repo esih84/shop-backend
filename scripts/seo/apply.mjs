@@ -24,7 +24,7 @@ const API = getArg("--api", process.env.SEO_API_URL || "http://localhost:3000/ap
 const TOKEN = getArg("--token", process.env.SEO_ADMIN_TOKEN || "");
 const REDIRECTS_OUT = getArg(
   "--redirects",
-  "../shop_front/shared/config/product-slug-redirects.json",
+  "../storefront/shared/config/product-slug-redirects.json",
 );
 const CONFIRM = has("--confirm");
 /**
