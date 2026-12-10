@@ -15,6 +15,8 @@ import { Roles, Role } from '../../common/decorators/roles.decorator';
 import { User } from '../users/entities/user.entity';
 import { UpdateOrderNoteDto, UpdateOrderStatusDto } from './dto/order.dto';
 import { ListAdminOrdersDto } from './dto/list-admin-orders.dto';
+import { EditOrderItemsDto, PreviewOrderEditDto } from './dto/order-edit.dto';
+import { SkipAudit } from '../audit-log/decorators/skip-audit.decorator';
 import {
   CreateManualOrderDto,
   MarkOrderPaidDto,
@@ -82,6 +84,45 @@ export class OrdersController {
     @Body() dto: MarkOrderPaidDto,
   ) {
     return this.ordersService.markPaidOffline(id, dto, admin.id);
+  }
+
+  @Post('admin/:id/items/preview')
+  @Roles(Role.ADMIN)
+  // A read: it runs on every keystroke of the editor and changes nothing worth logging.
+  @SkipAudit()
+  @ApiOperation({
+    summary: 'پیش‌نمایش ویرایش اقلام سفارش، بدون ذخیره (admin)',
+  })
+  previewEdit(@Param('id') id: string, @Body() dto: PreviewOrderEditDto) {
+    return this.ordersService.previewEdit(id, dto);
+  }
+
+  @Put('admin/:id/items')
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'ویرایش اقلام سفارش و تسویه‌ی مابه‌التفاوت (admin)',
+    description:
+      'اقلام نهایی را می‌گیرد، فقط اختلاف را در انبار اعمال می‌کند و یک ردیف تاریخچه با نام ادمین ثبت می‌کند.',
+  })
+  editItems(
+    @CurrentUser() admin: User,
+    @Param('id') id: string,
+    @Body() dto: EditOrderItemsDto,
+  ) {
+    return this.ordersService.editItems(id, dto, admin);
+  }
+
+  @Post('admin/:id/balance/mark-paid')
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'ثبت دریافت مابه‌التفاوت خارج از درگاه — نقدی/کارت‌به‌کارت/POS (admin)',
+  })
+  markBalancePaid(
+    @CurrentUser() admin: User,
+    @Param('id') id: string,
+    @Body() dto: MarkOrderPaidDto,
+  ) {
+    return this.ordersService.markBalancePaidOffline(id, dto, admin.id);
   }
 
   @Get('admin/all')

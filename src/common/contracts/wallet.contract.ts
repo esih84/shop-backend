@@ -37,4 +37,23 @@ export interface WalletPort {
 
   /** Credits money back for a cancelled or refunded paid order. Once per order. */
   refundOrder(manager: EntityManager, input: WalletOrderRef & { amount: number }): Promise<void>;
+
+  /** Whether the wallet is switched on (`wallet.enabled`) — refunds to it are offered only then. */
+  isEnabled(): Promise<boolean>;
+
+  /**
+   * Lowers an unpaid order's active hold to at most `maxAmount` (an edit made the order cheaper
+   * than the money set aside for it) and returns the hold left. Never raises it. A no-op, returning
+   * 0, without an active hold.
+   */
+  shrinkHoldForOrder(manager: EntityManager, orderId: string, maxAmount: number): Promise<number>;
+
+  /**
+   * Credits back what an edit took off a paid order. Once per edit (`revisionId`), and separate
+   * from `refundOrder`, so a later cancellation can still refund the rest.
+   */
+  refundOrderEdit(
+    manager: EntityManager,
+    input: WalletOrderRef & { amount: number; revisionId: string },
+  ): Promise<void>;
 }

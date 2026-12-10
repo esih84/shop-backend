@@ -93,6 +93,23 @@ export class InventoryService {
     await m.update(Order,order.id,{warehouseId,warehouseLabel:w.name,warehouseCity:w.city});
   }
 
+  /**
+   * Moves an order's warehouse reservation by what an edit changed: a positive delta reserves
+   * more, a negative one gives back. One `order_adjust` movement per product and edit
+   * (`operationId` = the revision), so `reserved` always equals the order's current lines and a
+   * later ship or release of those lines balances out exactly.
+   */
+  async adjustOrder(m:EntityManager,order:Order,deltas:{productId:string;delta:number}[],actorId:string,operationId:string) {
+    const w=await this.warehouse(m,order.warehouseId!,deltas.some(d=>d.delta>0));
+    const moves=deltas.filter(d=>d.delta!==0).sort((a,b)=>a.productId.localeCompare(b.productId));
+    for (const {productId,delta} of moves) {
+      await this.lockProduct(m,productId);
+      const row=await this.row(m,w.id,productId);
+      await this.change(m,{warehouseId:w.id,productId,orderId:order.id,type:'order_adjust',actorId,operationId,
+        onHandDelta:0,reservedDelta:delta},row);
+    }
+  }
+
   async checkShipmentReplay(m:EntityManager,order:Order,actorId:string,shipment:{warehouseId:string;key:string;trackingCode?:string}) {
     if(!isUUID(shipment.key)) throw new BadRequestException('IDEMPOTENCY_KEY_REQUIRED');
     await m.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[actorId+':'+shipment.key]);

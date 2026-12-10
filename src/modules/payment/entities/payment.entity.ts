@@ -55,6 +55,16 @@ export enum PaymentMethod {
   POS = "pos",
 }
 
+/**
+ * What a payment pays for. An order is paid once (`order`); a later edit that raises a paid
+ * order's total leaves a balance, paid by payments of their own (`balance`) that must not run
+ * the one-time confirmation again (coupon usage, points, wallet capture, status).
+ */
+export enum PaymentPurpose {
+  ORDER = "order",
+  BALANCE = "balance",
+}
+
 @Entity("payments")
 export class Payment {
   @PrimaryGeneratedColumn("uuid")
@@ -93,6 +103,9 @@ export class Payment {
    */
   @Column({ type: "enum", enum: PaymentSource, default: PaymentSource.STOREFRONT })
   source: PaymentSource;
+
+  @Column({ type: "varchar", length: 16, default: PaymentPurpose.ORDER })
+  purpose: PaymentPurpose;
 
   /** Set only for `source = offline` — how the money actually arrived. */
   @Column({ type: "enum", enum: PaymentMethod, nullable: true })

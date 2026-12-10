@@ -14,6 +14,7 @@ import { Cart } from "../modules/cart/entities/cart.entity";
 import { CartItem } from "../modules/cart/entities/cart-item.entity";
 import { Order } from "../modules/orders/entities/order.entity";
 import { OrderItem } from "../modules/orders/entities/order-item.entity";
+import { OrderRevision } from "../modules/orders/entities/order-revision.entity";
 import { Blog } from "../modules/blogs/entities/blog.entity";
 import { BlogCategory } from "../modules/blogs/entities/blog-category.entity";
 import { BlogTag } from "../modules/blogs/entities/blog-tag.entity";
@@ -80,6 +81,7 @@ export const entities = [
   CartItem,
   Order,
   OrderItem,
+  OrderRevision,
   Blog,
   BlogCategory,
   BlogTag,

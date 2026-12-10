@@ -12,6 +12,7 @@ import { SETTINGS_CHANGED, type SettingsChangedEvent } from './settings-events.c
 export const ORDER_CREATED = 'order.created';
 export const ORDER_PAID = 'order.paid';
 export const ORDER_STATUS_CHANGED = 'order.status_changed';
+export const ORDER_ITEMS_CHANGED = 'order.items_changed';
 
 export interface OrderCreatedEvent {
   orderId: string;
@@ -44,10 +45,23 @@ export interface OrderStatusChangedEvent {
   at: Date;
 }
 
+/** An admin changed the lines of an order (and so, usually, its amount). */
+export interface OrderItemsChangedEvent {
+  orderId: string;
+  userId: string;
+  /** `finalAmount` before and after the edit. */
+  amountBefore: number;
+  amountAfter: number;
+  /** Whether the order was already paid when it was edited. */
+  paid: boolean;
+  at: Date;
+}
+
 /** Name → payload map, so publishing and subscribing are type-checked against each other. */
 export interface DomainEvents {
   [ORDER_CREATED]: OrderCreatedEvent;
   [ORDER_PAID]: OrderPaidEvent;
   [ORDER_STATUS_CHANGED]: OrderStatusChangedEvent;
+  [ORDER_ITEMS_CHANGED]: OrderItemsChangedEvent;
   [SETTINGS_CHANGED]: SettingsChangedEvent;
 }

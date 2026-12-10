@@ -19,6 +19,7 @@ import {
   OnlinePaymentGateway,
   Payment,
   PaymentGateway,
+  PaymentPurpose,
   PaymentSource,
   PaymentStatus,
 } from "./entities/payment.entity";
@@ -67,6 +68,11 @@ export interface PaymentLinkView {
   totalAmount: number;
   discountAmount: number;
   finalAmount: number;
+  /**
+   * What a paid order still owes after the shop edited it. When it is above 0 the link pays
+   * this amount, not `finalAmount`.
+   */
+  balanceDue: number;
   items: {
     productName: string;
     quantity: number;
@@ -382,6 +388,9 @@ export class PaymentService implements OnModuleInit {
     await this.assertGatewayAvailable(gateway);
     const order = await this.ordersService.findById(orderId, user.id);
     if (order.status !== OrderStatus.AWAITING_PAYMENT) {
+      if (Number(order.balanceDue) > 0) {
+        return this.startBalancePayment(user, order, PaymentSource.STOREFRONT);
+      }
       throw new BadRequestException("این سفارش قابل پرداخت نیست");
     }
     return this.startPayment(user, order, PaymentSource.STOREFRONT, gateway);
@@ -403,6 +412,10 @@ export class PaymentService implements OnModuleInit {
     // The wallet share was set aside when the order was placed; the gateway is asked for the rest.
     const walletAmount = Number(order.walletAmount ?? 0);
     const amount = Number(order.finalAmount) - walletAmount;
+    // An edit can lower an unpaid order to what its wallet hold already covers.
+    if (!(amount > 0) && walletAmount > 0) {
+      return this.completeWalletOrder(order);
+    }
     if (!(amount > 0)) {
       throw new BadRequestException("مبلغ سفارش نامعتبر است");
     }
@@ -441,6 +454,45 @@ export class PaymentService implements OnModuleInit {
   }
 
   /**
+   * A gateway payment of what a paid order still owes after an edit. Zarinpal only: an
+   * instalment plan cannot be opened for a top-up, and the wallet is not offered here.
+   */
+  private async startBalancePayment(
+    payer: User,
+    order: Order,
+    source: PaymentSource,
+  ): Promise<{ gatewayUrl: string; authority: string; orderId: string }> {
+    const amount = Math.round(Number(order.balanceDue));
+    if (!(amount > 0)) {
+      throw new BadRequestException("این سفارش مابه‌التفاوتی برای پرداخت ندارد");
+    }
+    const payment = await this.paymentRepo.save(
+      this.paymentRepo.create({
+        orderId: order.id,
+        userId: payer.id,
+        amount,
+        gateway: PaymentGateway.ZARINPAL,
+        source,
+        purpose: PaymentPurpose.BALANCE,
+        status: PaymentStatus.PENDING,
+      }),
+    );
+
+    const appUrl = this.config.get<string>("app.url");
+    const { authority, gatewayUrl } = await this.zarinpal.request({
+      amount,
+      description: `مابه‌التفاوت سفارش ${order.orderNumber ?? order.id}`,
+      callbackUrl: `${appUrl}/api/v1/payments/verify`,
+      mobile: payer.phone,
+      email: payer.email ?? undefined,
+    });
+
+    payment.authority = authority;
+    await this.paymentRepo.save(payment);
+    return { gatewayUrl, authority, orderId: order.id };
+  }
+
+  /**
    * What the public payment page shows for a link.
    *
    * Deliberately not the order entity: the link is opened by whoever holds it, with no sign-in,
@@ -457,15 +509,19 @@ export class PaymentService implements OnModuleInit {
     const expiresAt = order.paymentLinkExpiresAt ?? null;
     const expired = !!expiresAt && expiresAt.getTime() <= Date.now();
 
+    const balanceDue = Number(order.balanceDue ?? 0);
     return {
       orderNumber: order.orderNumber ?? null,
       status: order.status,
-      payable: order.status === OrderStatus.AWAITING_PAYMENT && !expired,
+      payable:
+        (order.status === OrderStatus.AWAITING_PAYMENT && !expired) ||
+        balanceDue > 0,
       expired,
       expiresAt,
       totalAmount: Number(order.totalAmount),
       discountAmount: Number(order.discountAmount),
       finalAmount: Number(order.finalAmount),
+      balanceDue,
       items: (order.items ?? []).map((item) => ({
         productName: item.productName,
         quantity: item.quantity,
@@ -500,6 +556,9 @@ export class PaymentService implements OnModuleInit {
     });
     if (!order) throw new NotFoundException("لینک پرداخت معتبر نیست");
     if (order.status !== OrderStatus.AWAITING_PAYMENT) {
+      if (Number(order.balanceDue) > 0 && order.user) {
+        return this.startBalancePayment(order.user, order, PaymentSource.LINK);
+      }
       throw new BadRequestException("این سفارش قابل پرداخت نیست");
     }
     const expiresAt = order.paymentLinkExpiresAt;
@@ -626,6 +685,9 @@ export class PaymentService implements OnModuleInit {
     refId: string | undefined,
   ): Promise<ConfirmOutcome> {
     const paidAt = new Date();
+    if (payment.purpose === PaymentPurpose.BALANCE) {
+      return this.confirmBalancePaid(payment, refId);
+    }
     // The order's whole price, not this payment's: with a wallet share the gateway took only part.
     const orderTotal = await this.dataSource.transaction(async (manager) => {
       const order = await manager.findOne(Order, {
@@ -637,6 +699,19 @@ export class PaymentService implements OnModuleInit {
         return null;
       }
       await this.ordersService.confirmPaidOrder(manager, order, paidAt);
+      // An admin edit can change the price after the customer opened the gateway (edits wait out
+      // a recent payment, so only a very late one gets here). Paid short: the order is still
+      // theirs and the rest becomes a balance. Paid over: logged for a manual refund.
+      const expected =
+        Number(order.finalAmount) - Number(order.walletAmount ?? 0);
+      const paidAmount = Number(payment.amount);
+      if (paidAmount < expected) {
+        await manager.update(Order, order.id, { balanceDue: expected - paidAmount });
+      } else if (paidAmount > expected) {
+        this.logger.error(
+          `پرداخت ${payment.id} برای سفارش ${order.orderNumber ?? order.id} ${paidAmount} بود ولی مبلغ سفارش پس از ویرایش ${expected} است — مابه‌التفاوت باید دستی برگردد`,
+        );
+      }
       await manager.update(Payment, payment.id, {
         status: PaymentStatus.PAID,
         refId,
@@ -652,6 +727,37 @@ export class PaymentService implements OnModuleInit {
     }
 
     this.afterPaid(payment.userId, payment.orderId, orderTotal, paidAt);
+    return ConfirmOutcome.CONFIRMED;
+  }
+
+  /**
+   * A payment of an edited order's balance: lowers what the order owes and nothing else — the
+   * order was confirmed (coupon, points, wallet, status) when it was first paid.
+   */
+  private async confirmBalancePaid(
+    payment: Payment,
+    refId: string | undefined,
+  ): Promise<ConfirmOutcome> {
+    const applied = await this.dataSource.transaction(async (manager) => {
+      const fresh = await manager.findOne(Payment, {
+        where: { id: payment.id },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!fresh || fresh.status === PaymentStatus.PAID) return null;
+      const ok = await this.ordersService.applyBalancePayment(
+        manager,
+        payment.orderId,
+        Number(payment.amount),
+      );
+      if (!ok) return false;
+      await manager.update(Payment, payment.id, { status: PaymentStatus.PAID, refId });
+      return true;
+    });
+    if (applied === null) return ConfirmOutcome.ALREADY_PAID;
+    if (!applied) return ConfirmOutcome.ORDER_NOT_PAYABLE;
+    void this.crmService
+      .adjustTotalSpent(payment.userId, Number(payment.amount))
+      .catch((e) => this.logger.warn(`adjustTotalSpent failed: ${e}`));
     return ConfirmOutcome.CONFIRMED;
   }
 

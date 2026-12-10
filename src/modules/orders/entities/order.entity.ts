@@ -13,6 +13,8 @@ import { User } from '../../users/entities/user.entity';
 import { OrderItem } from './order-item.entity';
 import { CancellationReason } from '../../cancellation-reasons/entities/cancellation-reason.entity';
 import type { OrderChannel } from '../../../common/contracts/attribution.contract';
+import type { OrderRevision } from './order-revision.entity';
+import type { OrderChangeSummary } from '../order-edit.util';
 
 /**
  * Where the order came from: the customer's own checkout (signed in, or as a guest without a
@@ -260,6 +262,27 @@ export class Order {
   @Column({ name: 'cancelled_at', type: 'timestamptz', nullable: true })
   cancelledAt?: Date;
 
+  /**
+   * Last time an admin changed the lines (see `OrderRevision`). Lets the order list show an
+   * "edited" chip, and the detail read skip the revisions query for the many orders never edited.
+   */
+  @Column({ name: 'edited_at', type: 'timestamptz', nullable: true })
+  editedAt?: Date | null;
+
+  /**
+   * What the customer still owes on a paid order after an edit raised its total and the
+   * difference was left to be paid online. Cleared by that payment, or by an admin recording it
+   * as paid outside the gateway. Always 0 on an unpaid order, which is simply paid at its total.
+   */
+  @Column({
+    name: 'balance_due',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+  })
+  balanceDue: number;
+
   @Index()
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
@@ -279,4 +302,10 @@ export class Order {
    * link is shaped.
    */
   paymentUrl?: string;
+
+  /** Net effect of every edit, for the customer's order page. Only set on edited orders. */
+  changeSummary?: OrderChangeSummary;
+
+  /** Every edit, newest first, with its author and internal note. Admin detail read only. */
+  revisions?: OrderRevision[];
 }

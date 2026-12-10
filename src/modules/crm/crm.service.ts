@@ -58,6 +58,22 @@ export class CrmService {
     await this.userRepo.save(user);
   }
 
+  /**
+   * Moves the customer's lifetime spend by money that changed hands after the purchase was
+   * recorded — an edit's refund (negative) or its extra payment (positive). Not a new purchase:
+   * the order count and purchase dates stay as they are.
+   */
+  async adjustTotalSpent(userId: string, delta: number): Promise<void> {
+    if (!delta) return;
+    await this.userRepo
+      .createQueryBuilder()
+      .update(User)
+      .set({ totalSpent: () => `GREATEST(0, COALESCE(total_spent, 0) + :delta)` })
+      .where('id = :userId', { userId })
+      .setParameters({ delta })
+      .execute();
+  }
+
   /** Builds the customers query based on the RFM filter (shared by list and campaign). */
   private buildQuery(filter: CustomerFilterDto): SelectQueryBuilder<User> {
     const qb = this.userRepo.createQueryBuilder('u');

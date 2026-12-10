@@ -5,6 +5,7 @@ import { OrdersService } from './orders.service';
 import { OrdersExpiryService } from './orders-expiry.service';
 import { Order } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
+import { OrderRevision } from './entities/order-revision.entity';
 import { Cart } from '../cart/entities/cart.entity';
 import { CartItem } from '../cart/entities/cart-item.entity';
 import { Product } from '../products/entities/product.entity';
@@ -28,7 +29,7 @@ import { ProductsModule } from '../products/products.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([
-      Order, OrderItem, Cart, CartItem, Product,
+      Order, OrderItem, OrderRevision, Cart, CartItem, Product,
       Coupon, CouponUsage,
       // Offline payments (cash / card transfer) are recorded here: the gateway flow lives in
       // PaymentModule, which already depends on this module, so it cannot be the other way round.

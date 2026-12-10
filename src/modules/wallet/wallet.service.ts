@@ -144,6 +144,45 @@ export class WalletService implements WalletPort {
     });
   }
 
+  async shrinkHoldForOrder(manager: EntityManager, orderId: string, maxAmount: number): Promise<number> {
+    const hold = await manager.findOne(WalletHold, {
+      where: { orderId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!hold || hold.status !== WalletHoldStatus.ACTIVE) return 0;
+    const current = toman(hold.amount);
+    const target = Math.max(0, Math.min(current, toman(maxAmount)));
+    if (target === current) return current;
+
+    const wallet = await lockWallet(manager, hold.userId);
+    await manager.update(Wallet, wallet.userId, {
+      held: Math.max(0, toman(wallet.held) - (current - target)),
+    });
+    // A hold shrunk to nothing is a released one: capturing it later would charge 0 for nothing.
+    await manager.update(
+      WalletHold,
+      hold.id,
+      target > 0 ? { amount: target } : { amount: 0, status: WalletHoldStatus.RELEASED },
+    );
+    return target;
+  }
+
+  async refundOrderEdit(
+    manager: EntityManager,
+    input: WalletOrderRef & { amount: number; revisionId: string },
+  ): Promise<void> {
+    const amount = toman(input.amount);
+    if (amount <= 0) return;
+    const wallet = await lockWallet(manager, input.userId, true);
+    await postMovement(manager, wallet, {
+      type: WalletTransactionType.ORDER_REFUND,
+      amount,
+      description: `برگشت مابه‌التفاوت ویرایش سفارش ${input.orderNumber ?? ''}`.trim(),
+      idempotencyKey: `order:${input.orderId}:edit:${input.revisionId}`,
+      orderId: input.orderId,
+    });
+  }
+
   // ------------------------------------------------------------------ admin
 
   /** A manual credit or debit from the panel. Works while the wallet is off, so balances can be prepared. */

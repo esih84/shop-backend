@@ -35,6 +35,9 @@ export const PURCHASE_PAID_TEMPLATE = "purchase_paid";
 /** Template name for the payment link of an admin-placed order. */
 export const PAYMENT_LINK_TEMPLATE = "payment_link";
 
+/** Template name for "your order was edited by the shop". */
+export const ORDER_EDITED_TEMPLATE = "order_edited";
+
 export type { LookupTokens, SmsAccountInfo };
 
 export interface SendOptions {
@@ -396,7 +399,9 @@ export class SmsService {
         ? PURCHASE_PAID_TEMPLATE
         : template.event === SmsEvent.PAYMENT_LINK
           ? PAYMENT_LINK_TEMPLATE
-          : (template.orderStatus ?? "processing");
+          : template.event === SmsEvent.ORDER_EDITED
+            ? ORDER_EDITED_TEMPLATE
+            : (template.orderStatus ?? "processing");
     const tokens = this.buildTokensFromMap(template.tokenMap, (field) =>
       this.sampleFieldValue(field),
     );

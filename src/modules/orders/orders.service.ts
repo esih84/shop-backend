@@ -29,6 +29,20 @@ import {
 } from "./entities/order.entity";
 import { ShippingMethod } from "../shipping-methods/entities/shipping-method.entity";
 import { OrderItem } from "./entities/order-item.entity";
+import {
+  OrderRevision,
+  RevisionLineChange,
+  RevisionSettlement,
+} from "./entities/order-revision.entity";
+import {
+  computeEditTotals,
+  diffLines,
+  NewLinePrice,
+  summarizeForCustomer,
+} from "./order-edit.util";
+import { EditOrderItemsDto, PreviewOrderEditDto } from "./dto/order-edit.dto";
+import { WarehouseInventory } from "../inventory/inventory.entities";
+import { randomUUID } from "crypto";
 import { Cart } from "../cart/entities/cart.entity";
 import { CartItem } from "../cart/entities/cart-item.entity";
 import { CartService } from "../cart/cart.service";
@@ -50,6 +64,7 @@ import {
   Payment,
   PaymentGateway,
   PaymentMethod,
+  PaymentPurpose,
   PaymentSource,
   PaymentStatus,
 } from "../payment/entities/payment.entity";
@@ -76,6 +91,7 @@ import {
 } from "../../common/contracts/attribution.contract";
 import {
   ORDER_CREATED,
+  ORDER_ITEMS_CHANGED,
   ORDER_PAID,
   ORDER_STATUS_CHANGED,
 } from "../../common/contracts/order-events.contract";
@@ -122,6 +138,8 @@ export class OrdersService {
   constructor(
     @InjectRepository(Order)
     private readonly orderRepository: Repository<Order>,
+    @InjectRepository(OrderRevision)
+    private readonly revisionRepository: Repository<OrderRevision>,
     private readonly cartService: CartService,
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
@@ -530,6 +548,54 @@ export class OrdersService {
   }
 
   /**
+   * Locks the given products FOR UPDATE and reads what pricing a line needs: the product, its
+   * cost snapshot and its discounts. Shared by every path that prices lines (checkout, manual
+   * orders, edits), so a line is priced the same way whoever adds it.
+   *
+   * The lock is join-free (Postgres cannot lock across a join), taken in id order so two orders
+   * locking the same products never deadlock; costs and discounts are read separately — the cost
+   * because `purchase_price` is a select:false column that needs an explicit projection.
+   */
+  private async lockAndLoadPricing(
+    manager: EntityManager,
+    productIds: string[],
+    lock = true,
+  ) {
+    const products = await manager.find(Product, {
+      where: { id: In(productIds) },
+      order: { id: "ASC" },
+      ...(lock ? { lock: { mode: "pessimistic_write" as const } } : {}),
+    });
+    const productById = new Map(products.map((p) => [p.id, p]));
+
+    // Purchase prices are read separately too: `purchase_price` is a select:false column, so it
+    // needs an explicit projection, and the locked query above has to stay join-free.
+    const costRows = await manager
+      .createQueryBuilder(Product, "p")
+      .select("p.id", "id")
+      .addSelect("p.purchasePrice", "purchasePrice")
+      .where("p.id IN (:...productIds)", { productIds })
+      .getRawMany<{ id: string; purchasePrice: string | null }>();
+    const costByProduct = new Map(
+      costRows.map((row) => [
+        row.id,
+        row.purchasePrice == null ? null : Number(row.purchasePrice),
+      ]),
+    );
+
+    const discountRows = await manager.find(Discount, {
+      where: { productId: In(productIds) },
+    });
+    const discountsByProduct = new Map<string, Discount[]>();
+    for (const d of discountRows) {
+      const arr = discountsByProduct.get(d.productId) ?? [];
+      arr.push(d);
+      discountsByProduct.set(d.productId, arr);
+    }
+    return { productById, costByProduct, discountsByProduct };
+  }
+
+  /**
    * Prices a set of order lines, snapshots their cost, and reserves their stock — the shared
    * core of every order, whoever placed it.
    *
@@ -559,37 +625,8 @@ export class OrdersService {
     }
     const productIds = [...quantityByProduct.keys()];
 
-    const products = await manager.find(Product, {
-      where: { id: In(productIds) },
-      order: { id: "ASC" },
-      lock: { mode: "pessimistic_write" },
-    });
-    const productById = new Map(products.map((p) => [p.id, p]));
-
-    // Purchase prices are read separately too: `purchase_price` is a select:false column, so it
-    // needs an explicit projection, and the locked query above has to stay join-free.
-    const costRows = await manager
-      .createQueryBuilder(Product, "p")
-      .select("p.id", "id")
-      .addSelect("p.purchasePrice", "purchasePrice")
-      .where("p.id IN (:...productIds)", { productIds })
-      .getRawMany<{ id: string; purchasePrice: string | null }>();
-    const costByProduct = new Map(
-      costRows.map((row) => [
-        row.id,
-        row.purchasePrice == null ? null : Number(row.purchasePrice),
-      ]),
-    );
-
-    const discountRows = await manager.find(Discount, {
-      where: { productId: In(productIds) },
-    });
-    const discountsByProduct = new Map<string, Discount[]>();
-    for (const d of discountRows) {
-      const arr = discountsByProduct.get(d.productId) ?? [];
-      arr.push(d);
-      discountsByProduct.set(d.productId, arr);
-    }
+    const { productById, costByProduct, discountsByProduct } =
+      await this.lockAndLoadPricing(manager, productIds);
 
     // Availability is checked once per product, against the summed quantity.
     for (const [productId, quantity] of quantityByProduct) {
@@ -836,17 +873,19 @@ export class OrdersService {
    */
   async issuePaymentLink(
     orderId: string,
-  ): Promise<{ token: string; url: string; expiresAt: Date }> {
+  ): Promise<{ token: string; url: string; expiresAt: Date | null }> {
     this.assertStorefrontConfigured();
     const order = await this.orderRepository.findOne({
       where: { id: orderId },
     });
     if (!order) throw new NotFoundException("سفارش یافت نشد");
-    if (order.status !== OrderStatus.AWAITING_PAYMENT) {
+    const balanceDue = Number(order.balanceDue) > 0;
+    if (order.status !== OrderStatus.AWAITING_PAYMENT && !balanceDue) {
       throw new BadRequestException("این سفارش قابل پرداخت نیست");
     }
-    const expiresAt = paymentDeadline(order.createdAt);
-    if (expiresAt.getTime() <= Date.now()) {
+    // A paid order's balance has no payment window: nothing is cancelled if it stays unpaid.
+    const expiresAt = balanceDue ? null : paymentDeadline(order.createdAt);
+    if (expiresAt && expiresAt.getTime() <= Date.now()) {
       throw new BadRequestException(
         "مهلت پرداخت این سفارش گذشته است؛ سفارش تازه‌ای ثبت کنید",
       );
@@ -882,7 +921,10 @@ export class OrdersService {
       relations: { user: true },
     });
     if (!order) throw new NotFoundException("سفارش یافت نشد");
-    if (order.status !== OrderStatus.AWAITING_PAYMENT) {
+    if (
+      order.status !== OrderStatus.AWAITING_PAYMENT &&
+      !(Number(order.balanceDue) > 0)
+    ) {
       throw new BadRequestException("این سفارش قابل پرداخت نیست");
     }
     if (!order.user?.phone) {
@@ -890,7 +932,9 @@ export class OrdersService {
     }
 
     let token = order.paymentLinkToken;
-    if (!token || (order.paymentLinkExpiresAt ?? new Date(0)) <= new Date()) {
+    const linkExpired =
+      !!order.paymentLinkExpiresAt && order.paymentLinkExpiresAt <= new Date();
+    if (!token || linkExpired) {
       token = (await this.issuePaymentLink(order.id)).token;
     }
 
@@ -1354,6 +1398,7 @@ export class OrdersService {
     const order = await this.findById(id);
     await this.attachProfit([order]);
     await this.attachAdminOrderFields([order]);
+    await this.attachRevisions(order);
     this.attachPaymentUrl([order]);
     return order;
   }
@@ -1439,7 +1484,10 @@ export class OrdersService {
       relations: { items: true, user: true, cancellationReason: true },
     });
     if (!order) throw new NotFoundException("سفارش یافت نشد");
-    await this.attachProductImages(order);
+    await Promise.all([
+      this.attachProductImages(order),
+      this.attachChangeSummary(order),
+    ]);
     return order;
   }
 
@@ -1517,6 +1565,609 @@ export class OrdersService {
         if (url) item.productImage = url;
       }
     }
+  }
+
+  // ---------------------------------------------------------------- Editing a placed order
+
+  /**
+   * What the order would look like after an edit, without changing anything: the per-product
+   * changes, the new totals, and which settlements fit the difference. Feeds the panel's live
+   * summary while the admin is still editing.
+   */
+  async previewEdit(orderId: string, dto: PreviewOrderEditDto) {
+    return this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(Order, { where: { id: orderId } });
+      if (!order) throw new NotFoundException("سفارش یافت نشد");
+      await this.assertEditable(manager, order);
+      const plan = await this.planEdit(manager, order, dto, { lock: false });
+      return {
+        changes: plan.changes,
+        stockProblems: plan.stockProblems,
+        paid: plan.paid,
+        totalAmount: plan.totals.totalAmount,
+        discountAmount: plan.totals.discountAmount,
+        finalAmount: plan.totals.finalAmount,
+        currentFinalAmount: Number(order.finalAmount),
+        owed: plan.totals.owed,
+        allowedSettlements: plan.totals.allowedSettlements,
+        walletEnabled: await this.wallet.isEnabled(),
+      };
+    });
+  }
+
+  /**
+   * Changes the lines of a placed order: quantities, removed lines, new products, swaps.
+   *
+   * Everything happens in one transaction on the locked order, so it either all lands or none of
+   * it does: only the stock difference is reserved or given back, `order_items` is rewritten to
+   * the new lines (it always holds the current ones), the totals are recomputed, the money
+   * difference is settled, and a revision row records who changed what and why. A paid order
+   * settles against what the customer already paid; an unpaid one is simply paid at its new total.
+   *
+   * `expectedUpdatedAt` keeps two admins from editing on top of each other: the second one is
+   * refused and has to reload.
+   */
+  async editItems(
+    orderId: string,
+    dto: EditOrderItemsDto,
+    admin: User,
+  ): Promise<Order> {
+    const revisionId = randomUUID();
+    const outcome = await this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(Order, {
+        where: { id: orderId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!order) throw new NotFoundException("سفارش یافت نشد");
+      if (order.updatedAt.getTime() !== new Date(dto.expectedUpdatedAt).getTime()) {
+        throw new ConflictException(
+          "این سفارش از وقتی آن را باز کردید تغییر کرده است؛ دوباره بازش کنید و ویرایش را تکرار کنید",
+        );
+      }
+      await this.assertEditable(manager, order);
+      if (
+        dto.settlement === RevisionSettlement.WALLET_REFUND &&
+        !(await this.wallet.isEnabled())
+      ) {
+        throw new BadRequestException(
+          "کیف پول در این فروشگاه خاموش است؛ «برگشت دستی» را انتخاب کنید",
+        );
+      }
+
+      const plan = await this.planEdit(manager, order, dto, {
+        lock: true,
+        settlement: dto.settlement,
+      });
+      if (plan.stockProblems.length) {
+        throw new BadRequestException(plan.stockProblems[0].message);
+      }
+
+      await this.moveStockForEdit(manager, order, plan.changes, admin.id, revisionId);
+      await this.writeEditedLines(manager, order, plan);
+
+      const t = plan.totals;
+      const patch: Partial<Order> = {
+        totalAmount: t.totalAmount,
+        discountAmount: t.discountAmount,
+        finalAmount: t.finalAmount,
+        balanceDue: t.balanceDue,
+        editedAt: new Date(),
+      };
+      if (!plan.paid) {
+        // Wallet money set aside beyond the new total goes back to the customer's balance.
+        if (Number(order.walletAmount) > t.finalAmount) {
+          patch.walletAmount = await this.wallet.shrinkHoldForOrder(
+            manager,
+            order.id,
+            t.finalAmount,
+          );
+        }
+      } else if (t.settlement === RevisionSettlement.WALLET_REFUND) {
+        await this.wallet.refundOrderEdit(manager, {
+          userId: order.userId,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          amount: t.settlementAmount,
+          revisionId,
+        });
+      } else if (t.settlement === RevisionSettlement.OFFLINE_PAYMENT) {
+        await manager.save(
+          manager.create(Payment, {
+            orderId: order.id,
+            userId: order.userId,
+            amount: t.settlementAmount,
+            gateway: PaymentGateway.OFFLINE,
+            source: PaymentSource.OFFLINE,
+            purpose: PaymentPurpose.BALANCE,
+            method: dto.paymentMethod,
+            note: `مابه‌التفاوت ویرایش سفارش`,
+            createdById: admin.id,
+            status: PaymentStatus.PAID,
+          }),
+        );
+      } else if (t.settlement === RevisionSettlement.PAYMENT_LINK) {
+        // The customer pays the balance through the order's public page. A guest order already
+        // has one (it is their order page) and keeps it; the balance never expires.
+        if (!order.paymentLinkToken) {
+          patch.paymentLinkToken = await this.allocatePaymentLinkToken(manager);
+        }
+        patch.paymentLinkExpiresAt = null;
+      }
+
+      await manager.update(Order, order.id, patch);
+      await manager.insert(OrderRevision, {
+        id: revisionId,
+        orderId: order.id,
+        actorId: admin.id,
+        lines: plan.changes,
+        totalBefore: Number(order.finalAmount),
+        totalAfter: t.finalAmount,
+        discountBefore: Number(order.discountAmount),
+        discountAfter: t.discountAmount,
+        settlement: t.settlement,
+        settlementAmount: t.settlementAmount,
+        customerReason: dto.customerReason.trim(),
+        internalNote: dto.internalNote?.trim() || null,
+      });
+      return { order, plan };
+    });
+
+    const { order, plan } = outcome;
+    const t = plan.totals;
+    this.refreshProductCaches(plan.changes.map((c) => c.productId));
+    this.events.publish(ORDER_ITEMS_CHANGED, {
+      orderId: order.id,
+      userId: order.userId,
+      amountBefore: Number(order.finalAmount),
+      amountAfter: t.finalAmount,
+      paid: plan.paid,
+      at: new Date(),
+    });
+    // Money that actually changed hands moves the customer's lifetime spend; an owed balance
+    // counts once it is paid, an absorbed difference never does.
+    const spentDelta =
+      t.settlement === RevisionSettlement.OFFLINE_PAYMENT
+        ? t.settlementAmount
+        : t.settlement === RevisionSettlement.WALLET_REFUND ||
+            t.settlement === RevisionSettlement.MANUAL_REFUND
+          ? -t.settlementAmount
+          : 0;
+    if (plan.paid && spentDelta) {
+      void this.crmService
+        .adjustTotalSpent(order.userId, spentDelta)
+        .catch((e) => this.logger.warn(`adjustTotalSpent failed: ${e}`));
+    }
+    this.auditLog.record({
+      action: "order.items_change",
+      entityType: "order",
+      entityId: order.id,
+      entityLabel: order.orderNumber,
+      changes: {
+        finalAmount: { from: Number(order.finalAmount), to: t.finalAmount },
+        ...(Number(order.discountAmount) !== t.discountAmount
+          ? { discountAmount: { from: Number(order.discountAmount), to: t.discountAmount } }
+          : {}),
+      },
+      meta: {
+        revisionId,
+        lines: plan.changes.map((c) => ({
+          product: c.productName,
+          from: c.fromQuantity,
+          to: c.toQuantity,
+        })),
+        settlement: t.settlement,
+        settlementAmount: t.settlementAmount,
+        ...(dto.paymentMethod ? { paymentMethod: dto.paymentMethod } : {}),
+        customerReason: dto.customerReason.trim(),
+      },
+    });
+
+    const updated = await this.findByIdAdmin(order.id);
+    // The customer hears about it; a failed SMS must not undo the edit.
+    void this.smsNotifications
+      .sendOrderEdited(
+        updated,
+        Number(updated.balanceDue) > 0 ? updated.paymentLinkToken ?? undefined : undefined,
+      )
+      .catch((e) => this.logger.warn(`order edited SMS failed: ${e}`));
+    return updated;
+  }
+
+  /**
+   * Records the balance of an edited order as paid outside the gateway (cash to the courier,
+   * card transfer, POS) — the "paid in cash" button next to an owed balance.
+   */
+  async markBalancePaidOffline(
+    orderId: string,
+    input: { method: PaymentMethod; note?: string },
+    adminId: string,
+  ): Promise<Order> {
+    const amount = await this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(Order, {
+        where: { id: orderId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!order) throw new NotFoundException("سفارش یافت نشد");
+      const due = Number(order.balanceDue);
+      if (!(due > 0)) {
+        throw new BadRequestException("این سفارش مابه‌التفاوت پرداخت‌نشده‌ای ندارد");
+      }
+      await manager.save(
+        manager.create(Payment, {
+          orderId: order.id,
+          userId: order.userId,
+          amount: due,
+          gateway: PaymentGateway.OFFLINE,
+          source: PaymentSource.OFFLINE,
+          purpose: PaymentPurpose.BALANCE,
+          method: input.method,
+          note: input.note?.trim() || undefined,
+          createdById: adminId,
+          status: PaymentStatus.PAID,
+        }),
+      );
+      await manager.update(Order, order.id, { balanceDue: 0 });
+      return due;
+    });
+
+    const updated = await this.findByIdAdmin(orderId);
+    void this.crmService
+      .adjustTotalSpent(updated.userId, amount)
+      .catch((e) => this.logger.warn(`adjustTotalSpent failed: ${e}`));
+    this.auditLog.record({
+      action: "order.balance_mark_paid",
+      entityType: "order",
+      entityId: updated.id,
+      entityLabel: updated.orderNumber,
+      changes: { balanceDue: { from: amount, to: 0 } },
+      meta: { method: input.method, note: input.note, amount },
+    });
+    return updated;
+  }
+
+  /**
+   * Applies a gateway payment of an edited order's balance, inside the payment transaction.
+   * Returns false when there is nothing left to pay (an admin recorded it as paid meanwhile);
+   * the caller then treats the money as needing a manual refund.
+   */
+  async applyBalancePayment(
+    manager: EntityManager,
+    orderId: string,
+    amount: number,
+  ): Promise<boolean> {
+    const order = await manager.findOne(Order, {
+      where: { id: orderId },
+      lock: { mode: "pessimistic_write" },
+    });
+    const due = Number(order?.balanceDue ?? 0);
+    if (!order || !(due > 0)) return false;
+    if (amount > due) {
+      this.logger.error(
+        `balance payment of ${amount} on order ${order.orderNumber ?? order.id} exceeds the ${due} owed — the difference needs a manual refund`,
+      );
+    }
+    await manager.update(Order, order.id, { balanceDue: Math.max(0, due - amount) });
+    return true;
+  }
+
+  /** Statuses whose lines may still change: nothing has left the warehouse yet. */
+  private static readonly EDITABLE_STATUSES = new Set<OrderStatus>([
+    OrderStatus.AWAITING_PAYMENT,
+    OrderStatus.PAID,
+    OrderStatus.PROCESSING,
+    OrderStatus.PACKED,
+  ]);
+
+  /**
+   * How long a started gateway payment blocks an edit. Within it the customer may still come
+   * back paid at the old amount; Zarinpal sessions are long dead after it.
+   */
+  private static readonly EDIT_PENDING_PAYMENT_GRACE_MS = 20 * 60 * 1000;
+
+  private async assertEditable(manager: EntityManager, order: Order): Promise<void> {
+    if (!OrdersService.EDITABLE_STATUSES.has(order.status) || order.shippedAt) {
+      throw new BadRequestException(
+        "اقلام سفارش فقط تا پیش از ارسال قابل تغییر است",
+      );
+    }
+    const payments = await manager.find(Payment, {
+      where: { orderId: order.id, status: PaymentStatus.PAID },
+      select: { id: true, gateway: true, status: true },
+    });
+    const installment = new Set<PaymentGateway>([
+      PaymentGateway.TOROBPAY,
+      PaymentGateway.SNAPPPAY,
+    ]);
+    // An instalment plan is fixed at the gateway; changing the amount here would not change it there.
+    if (payments.some((p) => p.status === PaymentStatus.PAID && installment.has(p.gateway))) {
+      throw new BadRequestException(
+        "سفارش‌هایی که با پرداخت اقساطی (ترب‌پی، اسنپ‌پی) پرداخت شده‌اند قابل ویرایش نیستند",
+      );
+    }
+    // Compared in SQL: `payments.created_at` is a timestamp without time zone, written with the
+    // database's clock, so a JS Date read back from it is off by the zone difference between the
+    // database session and this process (3.5 hours between UTC and Tehran).
+    const paymentInFlight = await manager
+      .createQueryBuilder(Payment, "p")
+      .where("p.orderId = :orderId", { orderId: order.id })
+      .andWhere("p.status = :pending", { pending: PaymentStatus.PENDING })
+      .andWhere(
+        `p.createdAt > LOCALTIMESTAMP - make_interval(secs => :graceSeconds)`,
+        { graceSeconds: OrdersService.EDIT_PENDING_PAYMENT_GRACE_MS / 1000 },
+      )
+      .getExists();
+    if (paymentInFlight) {
+      throw new ConflictException(
+        "مشتری همین حالا در حال پرداخت این سفارش است؛ چند دقیقه دیگر دوباره تلاش کنید",
+      );
+    }
+  }
+
+  /**
+   * Works out an edit without writing anything: prices the products new to the order, diffs the
+   * lines, checks stock for every increase, and computes the totals. Shared by the preview
+   * (`lock: false`) and the edit itself, so the admin is shown exactly what will be applied.
+   */
+  private async planEdit(
+    manager: EntityManager,
+    order: Order,
+    dto: PreviewOrderEditDto,
+    opts: { lock: boolean; settlement?: RevisionSettlement },
+  ) {
+    const items = await manager.find(OrderItem, {
+      where: { orderId: order.id },
+      order: { id: "ASC" },
+    });
+    const currentIds = new Set(
+      items.map((i) => i.productId).filter((id): id is string => !!id),
+    );
+    const productIds = [
+      ...new Set([...currentIds, ...dto.items.map((i) => i.productId)]),
+    ].sort();
+    const { productById, costByProduct, discountsByProduct } =
+      await this.lockAndLoadPricing(manager, productIds, opts.lock);
+
+    const newPrices = new Map<
+      string,
+      NewLinePrice & { basePrice: number; cost: number | null }
+    >();
+    for (const line of dto.items) {
+      if (currentIds.has(line.productId)) continue;
+      const product = productById.get(line.productId);
+      if (!product) {
+        throw new BadRequestException("یکی از محصولات انتخاب‌شده یافت نشد");
+      }
+      if (!product.isActive) {
+        throw new BadRequestException(`محصول «${product.name}» دیگر در دسترس نیست`);
+      }
+      const basePrice = Number(product.basePrice);
+      const { price } = computeEffectivePrice(
+        basePrice,
+        discountsByProduct.get(product.id),
+      );
+      newPrices.set(product.id, {
+        productName: product.name,
+        unitPrice: line.unitPrice ?? price,
+        basePrice,
+        cost: costByProduct.get(product.id) ?? null,
+      });
+    }
+
+    const changes = diffLines(items, dto.items, newPrices);
+
+    // A product listed on two lines at two prices cannot be re-quantified as one.
+    for (const change of changes) {
+      const rows = items.filter((i) => i.productId === change.productId);
+      if (
+        rows.length > 1 &&
+        change.toQuantity > 0 &&
+        new Set(rows.map((r) => Number(r.unitPrice))).size > 1
+      ) {
+        throw new BadRequestException(
+          `«${change.productName}» با دو قیمت در سفارش آمده و تعدادش قابل تغییر نیست؛ می‌توانید حذفش کنید و دوباره اضافه کنید`,
+        );
+      }
+    }
+    // A swap must point at a product this edit actually takes out.
+    const removed = new Set(
+      changes.filter((c) => c.toQuantity === 0).map((c) => c.productId),
+    );
+    for (const change of changes) {
+      if (change.replacesProductId && !removed.has(change.replacesProductId)) {
+        change.replacesProductId = null;
+      }
+    }
+
+    const discountChanged =
+      dto.discountAmount !== undefined &&
+      Math.round(dto.discountAmount) !== Math.round(Number(order.discountAmount));
+    if (!changes.length && !discountChanged) {
+      throw new BadRequestException("تغییری در سفارش ایجاد نشده است");
+    }
+
+    const stockProblems = await this.findStockProblems(
+      manager,
+      order,
+      changes,
+      productById,
+    );
+
+    const itemsTotal =
+      items.reduce((sum, i) => sum + Number(i.totalPrice), 0) +
+      changes.reduce(
+        (sum, c) => sum + (c.toQuantity - c.fromQuantity) * c.unitPrice,
+        0,
+      );
+    const paid = order.status !== OrderStatus.AWAITING_PAYMENT;
+    const totals = computeEditTotals(
+      {
+        paid,
+        finalAmount: Number(order.finalAmount),
+        discountAmount: Number(order.discountAmount),
+        pointsDiscountAmount: Number(order.pointsDiscountAmount ?? 0),
+        balanceDue: Number(order.balanceDue ?? 0),
+      },
+      itemsTotal,
+      { discountAmount: dto.discountAmount, settlement: opts.settlement },
+    );
+    return { items, changes, newPrices, stockProblems, totals, paid };
+  }
+
+  /**
+   * Every increase the stock cannot cover: the warehouse's free quantity for a warehouse order,
+   * the product's own stock otherwise. Inactive products cannot grow either.
+   */
+  private async findStockProblems(
+    manager: EntityManager,
+    order: Order,
+    changes: RevisionLineChange[],
+    productById: Map<string, Product>,
+  ): Promise<{ productId: string; message: string }[]> {
+    const increases = changes.filter((c) => c.productId && c.toQuantity > c.fromQuantity);
+    if (!increases.length) return [];
+
+    let freeByProduct: Map<string, number> | null = null;
+    if (order.warehouseId) {
+      const rows = await manager.find(WarehouseInventory, {
+        where: {
+          warehouseId: order.warehouseId,
+          productId: In(increases.map((c) => c.productId!)),
+        },
+      });
+      freeByProduct = new Map(rows.map((r) => [r.productId, r.onHand - r.reserved]));
+    }
+
+    const problems: { productId: string; message: string }[] = [];
+    for (const change of increases) {
+      const product = productById.get(change.productId!);
+      const more = change.toQuantity - change.fromQuantity;
+      if (!product || !product.isActive) {
+        problems.push({
+          productId: change.productId!,
+          message: `محصول «${change.productName}» دیگر در دسترس نیست`,
+        });
+        continue;
+      }
+      const free = freeByProduct
+        ? freeByProduct.get(product.id) ?? 0
+        : product.stock;
+      if (free < more) {
+        problems.push({
+          productId: product.id,
+          message:
+            free <= 0
+              ? `«${product.name}» موجود نیست`
+              : `از «${product.name}» فقط ${free} عدد دیگر موجود است`,
+        });
+      }
+    }
+    return problems;
+  }
+
+  /**
+   * Reserves or gives back only what the edit changed. Mirrors `cancelUnpaidOrder`: an order
+   * placed against a warehouse moves that warehouse's reservation, any other the product's stock.
+   */
+  private async moveStockForEdit(
+    manager: EntityManager,
+    order: Order,
+    changes: RevisionLineChange[],
+    actorId: string,
+    revisionId: string,
+  ): Promise<void> {
+    const deltas = changes
+      .filter((c): c is RevisionLineChange & { productId: string } => !!c.productId)
+      .map((c) => ({ productId: c.productId, delta: c.toQuantity - c.fromQuantity }))
+      .filter((d) => d.delta !== 0)
+      .sort((a, b) => a.productId.localeCompare(b.productId));
+    if (!deltas.length) return;
+
+    if (order.warehouseId) {
+      try {
+        await this.inventory.adjustOrder(manager, order, deltas, actorId, revisionId);
+      } catch (e) {
+        if (e instanceof ConflictException) {
+          throw new BadRequestException(
+            "موجودی انبار این سفارش برای این تغییر کافی نیست",
+          );
+        }
+        throw e;
+      }
+      return;
+    }
+    for (const { productId, delta } of deltas) {
+      if (delta > 0) {
+        await manager.decrement(Product, { id: productId }, "stock", delta);
+      } else {
+        await manager.increment(Product, { id: productId }, "stock", -delta);
+      }
+    }
+  }
+
+  /** Rewrites `order_items` to the edited lines, one product at a time. */
+  private async writeEditedLines(
+    manager: EntityManager,
+    order: Order,
+    plan: Awaited<ReturnType<OrdersService["planEdit"]>>,
+  ): Promise<void> {
+    for (const change of plan.changes) {
+      if (!change.productId) continue;
+      const rows = plan.items.filter((i) => i.productId === change.productId);
+      if (change.toQuantity === 0) {
+        await manager.delete(OrderItem, { orderId: order.id, productId: change.productId });
+        continue;
+      }
+      if (!rows.length) {
+        const priced = plan.newPrices.get(change.productId)!;
+        await manager.insert(OrderItem, {
+          orderId: order.id,
+          productId: change.productId,
+          productName: change.productName,
+          quantity: change.toQuantity,
+          unitPrice: change.unitPrice,
+          // Same rule as a new order: never advertise a discount that was not given.
+          originalUnitPrice: Math.max(priced.basePrice, change.unitPrice),
+          unitPurchasePrice: priced.cost,
+          totalPrice: change.unitPrice * change.toQuantity,
+        });
+        continue;
+      }
+      // Same product on several rows (all at one price, see planEdit): kept as one row.
+      const [first, ...rest] = rows;
+      await manager.update(OrderItem, first.id, {
+        quantity: change.toQuantity,
+        totalPrice: Number(first.unitPrice) * change.toQuantity,
+      });
+      if (rest.length) {
+        await manager.delete(OrderItem, { id: In(rest.map((r) => r.id)) });
+      }
+    }
+  }
+
+  /** The customer's view of the edits, on an order that has any. */
+  private async attachChangeSummary(order: Order): Promise<void> {
+    if (!order.editedAt) return;
+    const revisions = await this.revisionRepository.find({
+      where: { orderId: order.id },
+      order: { createdAt: "ASC" },
+    });
+    order.changeSummary = summarizeForCustomer(revisions) ?? undefined;
+  }
+
+  /** Every edit with its author and internal note, newest first — the panel's history. */
+  private async attachRevisions(order: Order): Promise<void> {
+    if (!order.editedAt) {
+      order.revisions = [];
+      return;
+    }
+    order.revisions = await this.revisionRepository
+      .createQueryBuilder("r")
+      .addSelect("r.internalNote")
+      .leftJoin("r.actor", "actor")
+      .addSelect(["actor.id", "actor.firstName", "actor.lastName", "actor.phone"])
+      .where("r.orderId = :orderId", { orderId: order.id })
+      .orderBy("r.createdAt", "DESC")
+      .getMany();
   }
 
   /**

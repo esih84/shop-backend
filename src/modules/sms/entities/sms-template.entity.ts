@@ -18,6 +18,8 @@ export enum SmsEvent {
   PROMOTIONAL = 'promotional',
   /** The payment link of an order an admin placed for the customer. */
   PAYMENT_LINK = 'payment_link',
+  /** The shop changed the lines of the customer's order. */
+  ORDER_EDITED = 'order_edited',
 }
 
 /** Order/user field that can be mapped onto a Kavenegar Lookup token slot. */

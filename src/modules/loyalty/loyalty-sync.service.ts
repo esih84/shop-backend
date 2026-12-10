@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
 import { EventBus } from '../../common/events/event-bus';
 import {
+  ORDER_ITEMS_CHANGED,
   ORDER_PAID,
   ORDER_STATUS_CHANGED,
 } from '../../common/contracts/order-events.contract';
@@ -58,6 +59,10 @@ export class LoyaltySyncService implements OnModuleInit {
 
   onModuleInit() {
     this.events.subscribe(ORDER_PAID, (e) => this.syncUser(e.userId, { force: true }));
+    // An edit moves a paid order's amount, which the club's spend-based figures read.
+    this.events.subscribe(ORDER_ITEMS_CHANGED, async (e) => {
+      if (e.paid) await this.syncUser(e.userId, { force: true });
+    });
     this.events.subscribe(ORDER_STATUS_CHANGED, async (e) => {
       if (!VOID_STATUSES.has(e.status)) return;
       await this.releaseRewardCodes(e.orderId);

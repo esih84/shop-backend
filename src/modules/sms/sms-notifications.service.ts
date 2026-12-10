@@ -6,6 +6,7 @@ import { Pet } from '../pets/entities/pet.entity';
 import { User } from '../users/entities/user.entity';
 import {
   LookupTokens,
+  ORDER_EDITED_TEMPLATE,
   PAYMENT_LINK_TEMPLATE,
   SmsService,
 } from './sms.service';
@@ -174,5 +175,33 @@ export class SmsNotificationsService {
       },
     );
     return true;
+  }
+
+  /**
+   * Tells the customer the shop changed their order. `paymentCode` is the link code when the
+   * edit left something to pay; a template that maps the payment-code slot then carries it.
+   * Safe like the status SMS: without an active template it does nothing.
+   */
+  async sendOrderEdited(order: Order, paymentCode?: string): Promise<void> {
+    const template = await this.smsService.findActiveTemplate(
+      SmsEvent.ORDER_EDITED,
+    );
+    if (!template) return;
+
+    const user = order.user;
+    if (!user?.phone) return;
+
+    const petName = await this.firstPetName(order.userId);
+    await this.smsService.sendTemplatedMessage(
+      user.phone,
+      ORDER_EDITED_TEMPLATE,
+      this.buildOrderTokens(template, order, user, petName, paymentCode),
+      {
+        userId: order.userId,
+        templateId: template.id,
+        type: SmsMessageType.TRANSACTIONAL,
+        logBody: `ویرایش سفارش ${order.orderNumber ?? ''}`.trim(),
+      },
+    );
   }
 }
