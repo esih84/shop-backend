@@ -4,6 +4,8 @@ import {
   IsBoolean,
   IsInt,
   IsArray,
+  ArrayMaxSize,
+  IsUUID,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -23,6 +25,16 @@ export class CreateShippingMethodDto {
   cities?: string[];
 
   @ApiPropertyOptional({ default: false }) @IsOptional() @IsBoolean() replacesGlobal?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'انبارهایی که این روش از آن‌ها ارسال می‌کند؛ خالی یعنی همه‌ی انبارها',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  originWarehouseIds?: string[];
   @ApiPropertyOptional({
     default: true,
     description: 'آیا مشتری باید آدرس کامل، پلاک و کد پستی وارد کند',

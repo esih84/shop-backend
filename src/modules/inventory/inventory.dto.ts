@@ -13,6 +13,9 @@ export class WarehouseDto {
 export class UpdateWarehouseDto extends PartialType(WarehouseDto) {}
 export class AvailabilityDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(250) @ValidateNested({each:true}) @Type(()=>AddCartItemDto) items:AddCartItemDto[];
+  /** Delivery city and province; only used to order the warehouses, nearest first. */
+  @IsOptional() @IsString() @MaxLength(100) city?:string;
+  @IsOptional() @IsString() @MaxLength(100) province?:string;
 }
 export class SelectWarehouseDto { @IsUUID() warehouseId:string; }
 export class GrantDto {

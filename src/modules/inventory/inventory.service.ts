@@ -9,7 +9,8 @@ import { User } from '../users/entities/user.entity';
 import { ProductsService } from '../products/products.service';
 import { AdjustmentDto, TransferDto } from './inventory.dto';
 import { InventoryMovement, Warehouse, WarehouseInventory } from './inventory.entities';
-import { inventoryEnabled } from './inventory-mode';
+import { byNearness, inventoryEnabled } from './inventory-mode';
+import { findProvinceByCity } from '../locations/iran-locations';
 
 type Line = {productId?:string; quantity:number};
 function totals(lines: Line[]) {
@@ -27,20 +28,35 @@ function balance(row:WarehouseInventory) {
 export class InventoryService {
   constructor(private readonly db:DataSource,private readonly products:ProductsService) {}
 
-  async availability(lines:Line[]) {
+  /**
+   * Which active warehouses can send the whole cart, nearest to the destination first. For the
+   * others it names the lines they are short of (names only, never counts). `recommendedId` is the
+   * nearest one that can send everything, which checkout preselects.
+   */
+  async availability(lines:Line[],destination:{city?:string;province?:string}={}) {
     const quantities=totals(lines);
     if (!quantities.length) throw new BadRequestException('EMPTY_CART');
+    // Checkout reads `enabled` to decide whether to ask for a warehouse at all; while it is off
+    // the order is placed without one (and the backend would refuse one).
+    if (!inventoryEnabled()) return {enabled:false,warehouses:[],recommendedId:null};
     const ids=quantities.map(([id])=>id);
-    const [warehouses,rows,active]=await Promise.all([
+    const [warehouses,rows,products]=await Promise.all([
       this.db.manager.find(Warehouse,{where:{active:true},order:{sortOrder:'ASC',id:'ASC'}}),
       this.db.manager.findBy(WarehouseInventory,{productId:In(ids)}),
-      this.db.manager.countBy(Product,{id:In(ids),isActive:true})
+      this.db.manager.find(Product,{where:{id:In(ids)},select:{id:true,name:true,isActive:true}})
     ]);
     const available=new Map(rows.map(r=>[r.warehouseId+':'+r.productId,r.available]));
-    return {warehouses:warehouses.map(({id,name,city})=>{
-      const eligible=active===ids.length && quantities.every(([p,n])=>(available.get(id+':'+p) ?? 0)>=n);
-      return {id,name,city,eligible,reasonCode:eligible?null:'CANNOT_FULFILL_CART'};
-    })};
+    const byId=new Map(products.map(p=>[p.id,p]));
+    const city=destination.city?.trim() || null;
+    const province=destination.province?.trim() || (city ? findProvinceByCity(city) : undefined) || null;
+    const result=byNearness(warehouses,city,province).map(({id,name,city,province})=>{
+      const missing=quantities
+        .filter(([p,n])=>!byId.get(p)?.isActive || (available.get(id+':'+p) ?? 0)<n)
+        .map(([p])=>({productId:p,name:byId.get(p)?.name ?? ''}));
+      const eligible=!missing.length;
+      return {id,name,city,province,eligible,missing,reasonCode:eligible?null:'CANNOT_FULFILL_CART'};
+    });
+    return {enabled:true,warehouses:result,recommendedId:result.find(w=>w.eligible)?.id ?? null};
   }
 
   private async lockProduct(m:EntityManager,id:string) {

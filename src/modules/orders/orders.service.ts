@@ -131,6 +131,15 @@ interface OrderLineInput {
   unitPrice?: number;
 }
 
+/**
+ * The warehouse a shipping method is checked against: undefined while warehouse inventory is off
+ * (origins not in play), otherwise the chosen warehouse or null. The reservation later re-checks
+ * that warehouse inside the order transaction, so this pre-check cannot be used to skip it.
+ */
+function shippingOrigin(warehouseId: string | null | undefined): string | null | undefined {
+  return inventoryEnabled() ? (warehouseId ?? null) : undefined;
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -198,6 +207,7 @@ export class OrdersService {
     const shippingMethod = await this.shippingMethodsService.resolveForCheckout(
       dto.shippingMethod,
       dto.shippingAddress?.city ?? "",
+      shippingOrigin(dto.warehouseId ?? cart.warehouseId),
     );
     if (dto.shippingAddress) {
       assertDeliveryAddress(dto.shippingAddress, shippingMethod, {
@@ -390,6 +400,7 @@ export class OrdersService {
     const shippingMethod = await this.shippingMethodsService.resolveForCheckout(
       dto.shippingMethod,
       dto.shippingAddress.city,
+      shippingOrigin(dto.warehouseId),
     );
     assertDeliveryAddress(dto.shippingAddress, shippingMethod, {
       requirePostalCode: true,
@@ -731,6 +742,7 @@ export class OrdersService {
     const shippingMethod = await this.shippingMethodsService.resolveForCheckout(
       dto.shippingMethod,
       dto.shippingAddress.city,
+      shippingOrigin(dto.warehouseId),
     );
     // Postal code stays optional for admins, who often take the order before they have it.
     assertDeliveryAddress(dto.shippingAddress, shippingMethod, {

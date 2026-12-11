@@ -1,4 +1,5 @@
-import { rejectAggregateStock } from "../inventory/inventory-mode";
+import { inventoryEnabled, publicStock, rejectAggregateStock } from "../inventory/inventory-mode";
+import type { ProductWarehouseStock } from "./entities/product.entity";
 import {
   Injectable,
   NotFoundException,
@@ -1071,8 +1072,25 @@ export class ProductsService {
 
     this.sortImages(product);
     this.applyDiscount(product);
+    if (inventoryEnabled()) product.warehouses = await this.warehouseStock(product.id);
+    // Safe to cache with the warehouses: every stock change (reserve, release, ship, adjust,
+    // transfer) clears this entry through invalidateProductsById.
     await this.cacheManager.set(cacheKey, product, 3600000);
     return product;
+  }
+
+  /** Every active warehouse with this product's public stock level there (see publicStock). */
+  private async warehouseStock(productId: string): Promise<ProductWarehouseStock[]> {
+    const rows: { id: string; name: string; city: string; province: string; available: number }[] =
+      await this.productRepository.manager.query(
+        `SELECT w.id, w.name, w.city, w.province, COALESCE(i.on_hand - i.reserved, 0)::int AS available
+           FROM warehouses w
+           LEFT JOIN warehouse_inventory i ON i.warehouse_id = w.id AND i.product_id = $1
+          WHERE w.active
+          ORDER BY w.sort_order, w.id`,
+        [productId],
+      );
+    return rows.map(({ available, ...w }) => ({ ...w, ...publicStock(available) }));
   }
 
   /** Sorts product images by the order field (for the slider and admin panel). */

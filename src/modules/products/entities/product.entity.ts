@@ -131,4 +131,19 @@ export class Product {
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
+
+  /**
+   * Not a column: filled on the public product page while warehouse inventory is on, with every
+   * active warehouse and a stock level (never the exact count, except "only N left").
+   */
+  warehouses?: ProductWarehouseStock[];
+}
+
+export interface ProductWarehouseStock {
+  id: string;
+  name: string;
+  city: string;
+  province: string;
+  level: 'in_stock' | 'low' | 'out';
+  count?: number;
 }

@@ -45,6 +45,14 @@ export class ShippingMethod {
   replacesGlobal: boolean;
 
   /**
+   * Warehouses this method can ship from. Empty means any. Only checked while warehouse inventory
+   * is on: a Tehran courier is scoped to the Tehran warehouse, so a Tehran customer whose cart
+   * ships from Mashhad is offered post/freight instead of a courier that cannot reach the stock.
+   */
+  @Column({ name: 'origin_warehouse_ids', type: 'jsonb', default: () => "'[]'::jsonb" })
+  originWarehouseIds: string[];
+
+  /**
    * Whether the customer must give a street address, plaque and postal code. Off for methods
    * where the customer collects the parcel themselves (e.g. a freight terminal), so only the
    * recipient name and province/city are asked for.
