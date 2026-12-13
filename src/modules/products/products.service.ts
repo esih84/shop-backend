@@ -1081,9 +1081,10 @@ export class ProductsService {
 
   /** Every active warehouse with this product's public stock level there (see publicStock). */
   private async warehouseStock(productId: string): Promise<ProductWarehouseStock[]> {
-    const rows: { id: string; name: string; city: string; province: string; available: number }[] =
+    const rows: { id: string; name: string; city: string; province: string; serviceCities: string[]; available: number }[] =
       await this.productRepository.manager.query(
-        `SELECT w.id, w.name, w.city, w.province, COALESCE(i.on_hand - i.reserved, 0)::int AS available
+        `SELECT w.id, w.name, w.city, w.province, w.service_cities AS "serviceCities",
+                COALESCE(i.on_hand - i.reserved, 0)::int AS available
            FROM warehouses w
            LEFT JOIN warehouse_inventory i ON i.warehouse_id = w.id AND i.product_id = $1
           WHERE w.active

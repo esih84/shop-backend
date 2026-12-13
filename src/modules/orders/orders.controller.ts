@@ -7,7 +7,10 @@ import {
   Body,
   Param,
   Query,
+  Headers,
+  ParseUUIDPipe,
 } from '@nestjs/common';
+import { ShipDto } from '../inventory/inventory.dto';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -165,6 +168,13 @@ export class OrdersController {
   @ApiOperation({ summary: 'Get order details' })
   findOne(@CurrentUser() user: User, @Param('id') id: string) {
     return this.ordersService.findById(id, user.id);
+  }
+
+  @Post('admin/:id/ship')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Mark an order shipped, with an optional tracking code (admin)' })
+  ship(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ShipDto, @Headers('idempotency-key') key: string, @CurrentUser() user: User) {
+    return this.ordersService.shipOrder(id, user.id, key, dto.trackingCode);
   }
 
   @Put(':id/status')

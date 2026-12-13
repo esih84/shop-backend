@@ -8,7 +8,7 @@ import { Product } from '../products/entities/product.entity';
 import { User } from '../users/entities/user.entity';
 import { ProductsService } from '../products/products.service';
 import { AdjustmentDto, TransferDto } from './inventory.dto';
-import { InventoryMovement, Warehouse, WarehouseInventory } from './inventory.entities';
+import { InventoryMovement, Warehouse, WarehouseInventory, servesCity } from './inventory.entities';
 import { byNearness, inventoryEnabled } from './inventory-mode';
 import { findProvinceByCity } from '../locations/iran-locations';
 
@@ -49,7 +49,9 @@ export class InventoryService {
     const byId=new Map(products.map(p=>[p.id,p]));
     const city=destination.city?.trim() || null;
     const province=destination.province?.trim() || (city ? findProvinceByCity(city) : undefined) || null;
-    const result=byNearness(warehouses,city,province).map(({id,name,city,province})=>{
+    // A warehouse that does not ship to this city is left out altogether: the customer can
+    // neither pick it nor be told to trim their cart for it.
+    const result=byNearness(warehouses.filter(w=>servesCity(w,city)),city,province).map(({id,name,city,province})=>{
       const missing=quantities
         .filter(([p,n])=>!byId.get(p)?.isActive || (available.get(id+':'+p) ?? 0)<n)
         .map(([p])=>({productId:p,name:byId.get(p)?.name ?? ''}));
@@ -87,6 +89,7 @@ export class InventoryService {
 
   async orderChange(m:EntityManager,order:Order,type:'reserve'|'release'|'ship',actorId?:string,operationId:string=randomUUID()) {
     const w=await this.warehouse(m,order.warehouseId!,type==='reserve');
+    if (type==='reserve' && !servesCity(w,order.shippingAddress?.city)) throw new ConflictException('WAREHOUSE_OUT_OF_AREA');
     const lines=await m.findBy(OrderItem,{orderId:order.id});
     for (const [productId,n] of totals(lines)) {
       await this.lockProduct(m,productId);
@@ -134,6 +137,12 @@ export class InventoryService {
     if(prior.orderId!==order.id || prior.type!=='ship' || (order.trackingCode??'')!==(shipment.trackingCode??'')) throw new ConflictException('IDEMPOTENCY_CONFLICT');
     return true;
   }
+  /** Product pages cache the warehouse list; a renamed, (de)activated or re-scoped warehouse clears them. */
+  async invalidateAllProducts() {
+    const rows:{id:string}[]=await this.db.query('SELECT id FROM products');
+    await this.products.invalidateProductsById(rows.map(r=>r.id));
+  }
+
   async apply(user:User,w:string,dto:AdjustmentDto|TransferDto,key:string) {
     if (!isUUID(key)) throw new BadRequestException('IDEMPOTENCY_KEY_REQUIRED');
     const transfer='destinationWarehouseId' in dto;

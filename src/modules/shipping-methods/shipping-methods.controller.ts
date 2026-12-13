@@ -27,6 +27,14 @@ export class ShippingMethodsController {
     return this.methodsService.findActive();
   }
 
+  /** What a customer in `city` sees when the order ships from `warehouseId` (panel preview). */
+  @Get('preview')
+  @Roles(Role.ADMIN)
+  @ApiBearerAuth('access-token')
+  preview(@Query('city') city = '', @Query('warehouseId') warehouseId?: string) {
+    return this.methodsService.preview(city.trim(), warehouseId || undefined);
+  }
+
   @Get()
   @Roles(Role.ADMIN)
   @ApiBearerAuth('access-token')

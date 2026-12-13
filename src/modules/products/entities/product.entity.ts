@@ -144,6 +144,8 @@ export interface ProductWarehouseStock {
   name: string;
   city: string;
   province: string;
+  /** Cities it ships to; empty = every city. */
+  serviceCities: string[];
   level: 'in_stock' | 'low' | 'out';
   count?: number;
 }

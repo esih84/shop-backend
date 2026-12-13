@@ -9,6 +9,8 @@ export class WarehouseDto {
   @IsString() @IsNotEmpty() @MaxLength(100) province:string;
   @IsOptional() @IsInt() sortOrder?:number;
   @IsOptional() @IsBoolean() active?:boolean;
+  /** Cities it ships to; empty or absent = every city. Checked against the location list. */
+  @IsOptional() @IsArray() @ArrayMaxSize(500) @IsString({each:true}) @MaxLength(100,{each:true}) serviceCities?:string[];
 }
 export class UpdateWarehouseDto extends PartialType(WarehouseDto) {}
 export class AvailabilityDto {
@@ -44,4 +46,21 @@ export class PageDto {
   @IsOptional() @Type(()=>Number) @IsInt() @Min(1) @Max(100) limit=50;
   @IsOptional() @IsUUID() productId?:string;
   @IsOptional() @IsString() status?:string;
+}
+
+export class InventoryListDto {
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) page=1;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) @Max(100) limit=50;
+  /** Product name or SKU. */
+  @IsOptional() @IsString() @MaxLength(100) q?:string;
+  @IsOptional() @IsIn(['all','low','out']) level:'all'|'low'|'out'='all';
+}
+export class MovementListDto {
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) page=1;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) @Max(100) limit=50;
+  @IsOptional() @IsUUID() productId?:string;
+}
+export class ToShipListDto {
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) page=1;
+  @IsOptional() @Type(()=>Number) @IsInt() @Min(1) @Max(100) limit=50;
 }

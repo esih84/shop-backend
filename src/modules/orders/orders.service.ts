@@ -1208,6 +1208,24 @@ export class OrdersService {
   }
 
   /**
+   * Marks an order shipped from the panel, with an optional tracking code. With a warehouse the
+   * shipment takes the stock off its shelf exactly once per idempotency key, so a double click or
+   * a retried request does not ship twice.
+   */
+  async shipOrder(id: string, actorId: string, key: string, trackingCode?: string) {
+    const order = await this.orderRepository.findOne({ where: { id }, select: { id: true, warehouseId: true } });
+    if (!order) throw new NotFoundException("سفارش یافت نشد");
+    return this.updateStatus(
+      id,
+      OrderStatus.SHIPPED,
+      undefined,
+      undefined,
+      actorId,
+      order.warehouseId ? { warehouseId: order.warehouseId, key, trackingCode: trackingCode?.trim() || undefined } : undefined,
+    );
+  }
+
+  /**
    * Cancels an unpaid order and returns its reserved stock to inventory. Used by the
    * auto-cancel job (payment not completed within the TTL) and by admin cancellation of an
    * unpaid order. Transactional and idempotent: it only acts while the order is still
@@ -1309,6 +1327,7 @@ export class OrdersService {
   ): void {
     qb.leftJoin("o.user", "customer");
     if (dto.status) qb.andWhere("o.status = :status", { status: dto.status });
+    if (dto.warehouseId) qb.andWhere("o.warehouseId = :warehouseId", { warehouseId: dto.warehouseId });
     if (dto.from) qb.andWhere("o.createdAt >= :from", { from: dto.from });
     if (dto.to) qb.andWhere("o.createdAt <= :to", { to: dto.to });
     if (dto.channel === "unknown") qb.andWhere("o.channel IS NULL");

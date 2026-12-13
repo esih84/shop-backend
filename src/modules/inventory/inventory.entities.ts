@@ -8,6 +8,14 @@ export class Warehouse {
   @Column() province: string;
   @Column({default: true}) active: boolean;
   @Column({name:'sort_order', default: 0}) sortOrder: number;
+  /** Cities this warehouse ships to; empty means every city (see servesCity). */
+  @Column({name:'service_cities',type:'jsonb',default:()=>"'[]'::jsonb"}) serviceCities: string[];
+}
+
+/** Whether a warehouse ships to a city. An unknown city (no address yet) is not ruled out. */
+export function servesCity(w:{serviceCities?:string[]|null},city?:string|null) {
+  const cities=w.serviceCities ?? [];
+  return !cities.length || !city || cities.includes(city);
 }
 
 @Entity('warehouse_inventory')

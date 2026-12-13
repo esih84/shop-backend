@@ -35,7 +35,9 @@ async function bootstrap() {
     origin: nodeEnv === "production" ? corsOrigins : true,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "Accept-Language"],
+    // Idempotency-Key: warehouse adjustments, transfers and shipments are sent once per key, so a
+    // retried request does not apply twice.
+    allowedHeaders: ["Content-Type", "Authorization", "Accept-Language", "Idempotency-Key"],
   });
 
   // Compression

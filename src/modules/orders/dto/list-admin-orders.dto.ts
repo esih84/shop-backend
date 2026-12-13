@@ -4,6 +4,7 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
 } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -45,4 +46,10 @@ export class ListAdminOrdersDto extends PaginationDto {
   @IsOptional()
   @IsIn([...ORDER_CHANNELS, 'unknown'])
   channel?: OrderChannel | 'unknown';
+
+  /** Orders shipping from this warehouse. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  warehouseId?: string;
 }

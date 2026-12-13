@@ -10,7 +10,8 @@ import { ShippingMethod } from './entities/shipping-method.entity';
 import { CreateShippingMethodDto } from './dto/shipping-method.dto';
 import { shippingMethodsFor } from './shipping-methods.util';
 import { paginated } from '../../common/dto/paginated-result';
-import { Warehouse } from '../inventory/inventory.entities';
+import { Warehouse, servesCity } from '../inventory/inventory.entities';
+import { isUUID } from 'class-validator';
 
 @Injectable()
 export class ShippingMethodsService {
@@ -73,6 +74,31 @@ export class ShippingMethodsService {
     if (!method) throw new NotFoundException('روش ارسال یافت نشد');
     // Past orders keep a label snapshot, so deleting a method loses no history.
     await this.methodRepo.delete(id);
+  }
+
+  /**
+   * The panel's "what does the customer see" preview: the same rule checkout and order creation
+   * use, plus whether the warehouse ships to that city at all. Without a warehouse, origins are
+   * ignored.
+   */
+  async preview(city: string, warehouseId?: string) {
+    let warehouse: Warehouse | null = null;
+    if (warehouseId) {
+      if (!isUUID(warehouseId)) throw new BadRequestException('انبار نامعتبر است');
+      warehouse = await this.methodRepo.manager.findOneBy(Warehouse, { id: warehouseId });
+      if (!warehouse) throw new NotFoundException('انبار یافت نشد');
+    }
+    if (warehouse && !servesCity(warehouse, city)) {
+      return { outOfArea: true, serviceCities: warehouse.serviceCities, methods: [] };
+    }
+    // The origin rule applies in the preview even while warehouses are still off, so the methods
+    // can be set up before switching on.
+    const methods = shippingMethodsFor(city, await this.findActive(), warehouse?.id);
+    return {
+      outOfArea: false,
+      serviceCities: warehouse?.serviceCities ?? [],
+      methods: methods.map(({ id, slug, label, description }) => ({ id, slug, label, description })),
+    };
   }
 
   /** De-duplicates the origin list and rejects ids that are not warehouses. */
