@@ -90,6 +90,14 @@ const LIST_VERSION_KEY = "products:list:version";
 /** The version stamp itself must outlive individual list entries (30 days). */
 const LIST_VERSION_TTL_MS = 30 * 24 * 3600_000;
 
+/** Optional columns an edit clears with an explicit null (a missing field keeps the value). */
+const NULLABLE_PRODUCT_FIELDS = [
+  "description",
+  "sku",
+  "brandId",
+  "purchasePrice",
+] as const;
+
 /**
  * Product columns the list endpoints return. `description` is left out on purpose — it is a
  * TOAST-able text column that no product card renders — and added back only for the admin
@@ -1185,9 +1193,12 @@ export class ProductsService {
         ([, v]) => v !== undefined && v !== null && v !== "",
       ),
     );
-    // The filter above drops nulls so an unsent field keeps its value, but clearing the
-    // cost price back to "unknown" has to be possible — an explicit null says so.
-    if (dto.purchasePrice === null) patch.purchasePrice = null;
+    // The filter above drops nulls so an unsent field keeps its value, but the optional
+    // columns below must be clearable (cost price back to "unknown", no brand, …) — an
+    // explicit null says so.
+    for (const key of NULLABLE_PRODUCT_FIELDS) {
+      if (dto[key] === null) patch[key] = null;
+    }
     if (Object.keys(patch).length) {
       await this.productRepository.update(id, patch);
     }

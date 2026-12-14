@@ -15,6 +15,14 @@ export const emptyToUndefined = ({ value }: TransformArg) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
 /**
+ * Like `emptyToUndefined`, but an empty string becomes `null`. For optional text/id columns
+ * the admin must be able to *clear*: a missing field keeps the previous value, while an empty
+ * one (or an explicit null) clears it.
+ */
+export const emptyToNull = ({ value }: TransformArg) =>
+  typeof value === "string" && value.trim() === "" ? null : value;
+
+/**
  * Converts a form string to boolean; empty value → undefined.
  * Reads the raw input (`obj[key]`): with `enableImplicitConversion` the `value` handed to a
  * transform is already `Boolean("false")`, which is true.

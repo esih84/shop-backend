@@ -33,7 +33,7 @@ export class Product {
   slug: string;
 
   @Column({ type: 'text', nullable: true })
-  description?: string;
+  description?: string | null;
 
   @Column({
     name: 'base_price',
@@ -66,7 +66,7 @@ export class Product {
 
   @Index()
   @Column({ unique: true, nullable: true })
-  sku?: string;
+  sku?: string | null;
 
   @Index()
   @Column({ name: 'is_active', default: true })
@@ -88,7 +88,7 @@ export class Product {
   /** Product brand (each product has at most one brand). */
   @Index()
   @Column({ name: 'brand_id', nullable: true })
-  brandId?: string;
+  brandId?: string | null;
 
   @ManyToOne(() => Brand, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'brand_id' })

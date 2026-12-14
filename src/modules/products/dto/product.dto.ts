@@ -6,6 +6,7 @@ import { Type, Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import {
   emptyToUndefined,
+  emptyToNull,
   toBoolean,
   toNumber,
   toNullableNumber,
@@ -50,7 +51,9 @@ export class CreateProductDto {
   @ApiProperty() @IsString() name: string;
   @ApiProperty({ description: 'اسلاگ یکتا برای آدرس محصول' })
   @Transform(emptyToUndefined) @IsString() @IsNotEmpty() slug: string;
-  @ApiPropertyOptional() @IsOptional() @Transform(emptyToUndefined) @IsString() description?: string;
+  // description, sku and brandId: empty string or null clears the value, a missing field keeps it.
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional() @Transform(emptyToNull) @IsString() description?: string | null;
   @ApiProperty() @Transform(toNumber) @IsNumber() @Min(0) basePrice: number;
   @ApiPropertyOptional({
     description:
@@ -65,13 +68,13 @@ export class CreateProductDto {
   purchasePrice?: number | null;
   @ApiPropertyOptional({ description: 'موجودی انبار' })
   @IsOptional() @Transform(toNumber) @IsNumber() @Min(0) stock?: number;
-  @ApiPropertyOptional({ description: 'کد محصول (اختیاری، یکتا)' })
-  @IsOptional() @Transform(emptyToUndefined) @IsString() sku?: string;
+  @ApiPropertyOptional({ description: 'کد محصول (اختیاری، یکتا)', nullable: true })
+  @IsOptional() @Transform(emptyToNull) @IsString() sku?: string | null;
   @ApiPropertyOptional({ description: 'دسته‌ی اصلی (اختیاری؛ اگر خالی باشد اولین عضو categoryIds)' })
   @IsOptional() @Transform(emptyToUndefined) @IsUUID() categoryId?: string;
 
-  @ApiPropertyOptional({ description: 'برند محصول (اختیاری)' })
-  @IsOptional() @Transform(emptyToUndefined) @IsUUID() brandId?: string;
+  @ApiPropertyOptional({ description: 'برند محصول (اختیاری)', nullable: true })
+  @IsOptional() @Transform(emptyToNull) @IsUUID() brandId?: string | null;
 
   @ApiPropertyOptional({
     type: [String],
