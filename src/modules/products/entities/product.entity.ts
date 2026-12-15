@@ -65,7 +65,7 @@ export class Product {
   stock: number;
 
   @Index()
-  @Column({ unique: true, nullable: true })
+  @Column({ type: 'varchar', unique: true, nullable: true })
   sku?: string | null;
 
   @Index()
@@ -87,7 +87,7 @@ export class Product {
 
   /** Product brand (each product has at most one brand). */
   @Index()
-  @Column({ name: 'brand_id', nullable: true })
+  @Column({ name: 'brand_id', type: 'uuid', nullable: true })
   brandId?: string | null;
 
   @ManyToOne(() => Brand, { nullable: true, onDelete: 'SET NULL' })
