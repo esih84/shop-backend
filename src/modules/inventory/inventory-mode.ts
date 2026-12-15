@@ -1,5 +1,34 @@
 import { ConflictException } from '@nestjs/common';
-export const inventoryEnabled = () => process.env.WAREHOUSE_INVENTORY_ENABLED === 'true';
+import type { EntityManager } from 'typeorm';
+
+/**
+ * Whether this site offers warehouses at all (`.env`). Off hides the whole warehouse section in
+ * the panel; whether stock actually lives in the warehouses is the panel's switch below.
+ */
+export const warehousesAvailable = () => process.env.WAREHOUSES_FEATURE_ENABLED === 'true';
+
+/**
+ * The panel's switch (`inventory_mode.enabled`), cached in memory so the many synchronous checks
+ * cost nothing. InventoryModeService loads it at boot and after each switch; a transaction that
+ * moves stock re-reads it under `holdInventoryMode`, which also keeps the cache honest.
+ */
+let enabled = false;
+export const inventoryEnabled = () => enabled;
+export const setInventoryEnabled = (value: boolean) => { enabled = value; };
+
+export const INVENTORY_MODE_LOCK = 'inventory-mode';
+/**
+ * Call first in any transaction whose stock handling depends on the switch. It waits for a switch
+ * in progress and keeps the next one out until this transaction ends, so an order can never take
+ * stock the old way after the stock was moved the new way. Returns the switch as now stored.
+ */
+export async function holdInventoryMode(m: EntityManager) {
+  await m.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))`, [INVENTORY_MODE_LOCK]);
+  const [row]: { enabled: boolean }[] = await m.query(`SELECT enabled FROM inventory_mode WHERE id = 1`);
+  enabled = !!row?.enabled;
+  return enabled;
+}
+
 export function rejectAggregateStock(stock: unknown) {
   if (stock !== undefined && inventoryEnabled()) throw new ConflictException('WAREHOUSE_REQUIRED_FOR_STOCK');
 }

@@ -9,7 +9,7 @@ import { User } from '../users/entities/user.entity';
 import { ProductsService } from '../products/products.service';
 import { AdjustmentDto, TransferDto } from './inventory.dto';
 import { InventoryMovement, Warehouse, WarehouseInventory, servesCity } from './inventory.entities';
-import { byNearness, inventoryEnabled } from './inventory-mode';
+import { byNearness, holdInventoryMode, inventoryEnabled } from './inventory-mode';
 import { findProvinceByCity } from '../locations/iran-locations';
 
 type Line = {productId?:string; quantity:number};
@@ -100,10 +100,8 @@ export class InventoryService {
     return w;
   }
   async reserve(m:EntityManager,order:Order,warehouseId?:string|null) {
-    if (!inventoryEnabled()) {
-      if (warehouseId) throw new ConflictException('WAREHOUSE_CHECKOUT_DISABLED');
-      return;
-    }
+    // A warehouse sent while it is off (a checkout opened before the switch) is simply not used.
+    if (!inventoryEnabled()) return;
     if (!warehouseId) throw new BadRequestException('WAREHOUSE_REQUIRED');
     order.warehouseId=warehouseId;
     const w=await this.orderChange(m,order,'reserve');
@@ -149,6 +147,8 @@ export class InventoryService {
     if (transfer && dto.destinationWarehouseId===w) throw new BadRequestException('IDENTICAL_WAREHOUSES');
     const signature=createHash('sha256').update(JSON.stringify([w,...Object.entries(dto).sort(([a],[b])=>a.localeCompare(b))])).digest('hex');
     const result=await this.db.transaction(async m=>{
+      // While off the warehouses stay empty: switching on fills one of them from the site's stock.
+      if (!(await holdInventoryMode(m))) throw new ConflictException('WAREHOUSE_INVENTORY_OFF');
       await m.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[user.id+':'+key]);
       const prior=await m.findOneBy(InventoryMovement,{actorId:user.id,operationId:key,fingerprint:signature});
       if (prior) return prior.result;
@@ -171,7 +171,7 @@ export class InventoryService {
       await m.update(InventoryMovement,entry.id,{result});
       return result;
     });
-    if (inventoryEnabled()) await this.products.invalidateProductsById([dto.productId]);
+    await this.products.invalidateProductsById([dto.productId]);
     return result;
   }
 }

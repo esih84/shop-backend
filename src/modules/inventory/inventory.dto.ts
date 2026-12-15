@@ -1,6 +1,6 @@
 import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
-import { PartialType } from '@nestjs/swagger';
+import { PartialType, PickType } from '@nestjs/swagger';
 import { AddCartItemDto } from '../cart/dto/cart.dto';
 import { permissions, type Permission } from './access.service';
 export class WarehouseDto {
@@ -13,6 +13,14 @@ export class WarehouseDto {
   @IsOptional() @IsArray() @ArrayMaxSize(500) @IsString({each:true}) @MaxLength(100,{each:true}) serviceCities?:string[];
 }
 export class UpdateWarehouseDto extends PartialType(WarehouseDto) {}
+export class NewWarehouseDto extends PickType(WarehouseDto,['name','province','city'] as const) {}
+/** Switching on: the warehouse that receives all stock, or a new one when there is none yet. */
+export class EnableInventoryDto {
+  @IsOptional() @IsUUID() warehouseId?:string;
+  @IsOptional() @ValidateNested() @Type(()=>NewWarehouseDto) warehouse?:NewWarehouseDto;
+}
+/** Switching off: the one warehouse whose stock stays the site's stock. */
+export class DisableInventoryDto { @IsUUID() warehouseId:string; }
 export class AvailabilityDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(250) @ValidateNested({each:true}) @Type(()=>AddCartItemDto) items:AddCartItemDto[];
   /** Delivery city and province; only used to order the warehouses, nearest first. */

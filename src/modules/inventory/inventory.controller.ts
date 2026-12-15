@@ -1,7 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuditLogService } from '../audit-log/audit-log.service';
-import { PROVINCES, getCities } from '../locations/iran-locations';
 import { DataSource, In, MoreThan } from 'typeorm';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -10,26 +9,15 @@ import { User } from '../users/entities/user.entity';
 import { Order, OrderStatus } from '../orders/entities/order.entity';
 import { AccessService, permissions, RequirePermission } from './access.service';
 import { Warehouse, WarehouseInventory, UserPermissionGrant } from './inventory.entities';
-import { AdjustmentDto, AvailabilityDto, GrantsDto, InventoryListDto, MovementListDto, PageDto, ToShipListDto, TransferDto, WarehouseDto, UpdateWarehouseDto } from './inventory.dto';
+import { AdjustmentDto, AvailabilityDto, DisableInventoryDto, EnableInventoryDto, GrantsDto, InventoryListDto, MovementListDto, PageDto, ToShipListDto, TransferDto, WarehouseDto, UpdateWarehouseDto } from './inventory.dto';
 import { InventoryService } from './inventory.service';
-import { inventoryEnabled, LOW_STOCK_THRESHOLD } from './inventory-mode';
+import { inventoryEnabled, LOW_STOCK_THRESHOLD, warehousesAvailable } from './inventory-mode';
+import { InventoryModeService } from './inventory-mode.service';
+import { assertLocation, cleanServiceCities } from './warehouse-location';
 
-const ALL_CITIES = new Set(PROVINCES.flatMap(p => p.cities));
 /** Paid orders that have not left the warehouse yet. */
 const TO_SHIP = [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.PACKED];
 
-/** A warehouse's city must be one the address pickers offer, or nearness matching never finds it. */
-function assertLocation(province?:string,city?:string) {
-  if (province===undefined && city===undefined) return;
-  if (!province || !city || !getCities(province).includes(city)) throw new BadRequestException('INVALID_WAREHOUSE_LOCATION');
-}
-/** Delivery cities, de-duplicated; each must be spelled as in the location list or it never matches an address. */
-function cleanServiceCities(cities?:string[]) {
-  if (cities===undefined) return undefined;
-  const unique=[...new Set(cities.map(c=>c.trim()).filter(Boolean))];
-  if (unique.some(c=>!ALL_CITIES.has(c))) throw new BadRequestException('INVALID_SERVICE_CITY');
-  return unique;
-}
 function page<T>(items:T[],n:number,cursor:(item:T)=>string) {
   const hasMore=items.length>n;
   const visible=items.slice(0,n);
@@ -41,7 +29,7 @@ function paged<T>(items:T[],total:number,pageNo:number,limit:number) {
 
 @Controller()
 export class InventoryController {
-  constructor(private readonly db:DataSource,private readonly service:InventoryService,private readonly access:AccessService,private readonly audit:AuditLogService) {}
+  constructor(private readonly db:DataSource,private readonly service:InventoryService,private readonly access:AccessService,private readonly audit:AuditLogService,private readonly mode:InventoryModeService) {}
 
   // Public and unauthenticated, so it is rate limited per client to keep it from being used to
   // probe stock in bulk. It answers yes/no per warehouse, never counts.
@@ -49,12 +37,20 @@ export class InventoryController {
   @Post('inventory/availability')
   availability(@Body() dto:AvailabilityDto) { return this.service.availability(dto.items,{city:dto.city,province:dto.province}); }
 
-  /** Whether the shop runs with warehouses, and which one the opening balance would fill. */
+  /**
+   * `available`: the site offers warehouses at all (.env). `enabled`: stock lives in the
+   * warehouses (the panel's switch). `defaultWarehouseId`: the first active one, preselected
+   * when switching.
+   */
   @Roles(Role.ADMIN) @Get('inventory/status')
   async status() {
     const [first]=await this.db.manager.find(Warehouse,{where:{active:true},order:{sortOrder:'ASC',id:'ASC'},take:1});
-    return {enabled:inventoryEnabled(),defaultWarehouseId:first?.id ?? null,lowStockThreshold:LOW_STOCK_THRESHOLD};
+    return {available:warehousesAvailable(),enabled:inventoryEnabled(),defaultWarehouseId:first?.id ?? null,lowStockThreshold:LOW_STOCK_THRESHOLD};
   }
+  @Roles(Role.ADMIN) @Post('inventory/enable')
+  enable(@CurrentUser() u:User,@Body() dto:EnableInventoryDto) {return this.mode.enable(u.id,dto);}
+  @Roles(Role.ADMIN) @Post('inventory/disable')
+  disable(@CurrentUser() u:User,@Body() dto:DisableInventoryDto) {return this.mode.disable(u.id,dto);}
 
   @Roles(Role.ADMIN,Role.STAFF) @Get('warehouses')
   async warehouses(@CurrentUser() user:User) {

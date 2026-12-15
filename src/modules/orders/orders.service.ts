@@ -1,5 +1,5 @@
 import { InventoryService } from "../inventory/inventory.service";
-import { inventoryEnabled } from "../inventory/inventory-mode";
+import { holdInventoryMode, inventoryEnabled } from "../inventory/inventory-mode";
 import { ConflictException } from "@nestjs/common";
 import {
   Inject,
@@ -636,6 +636,9 @@ export class OrdersService {
     }
     const productIds = [...quantityByProduct.keys()];
 
+    // Stock goes to the warehouses or the product depending on the switch; it must not flip
+    // until this order is in.
+    await holdInventoryMode(manager);
     const { productById, costByProduct, discountsByProduct } =
       await this.lockAndLoadPricing(manager, productIds);
 
@@ -1237,6 +1240,7 @@ export class OrdersService {
       reasonId ?? (await this.reasonsService.getNonPaymentReasonId());
 
     const cancelled = await this.dataSource.transaction(async (manager) => {
+      await holdInventoryMode(manager);
       const order = await manager.findOne(Order, {
         where: { id: orderId },
         lock: { mode: "pessimistic_write" },
@@ -1645,6 +1649,7 @@ export class OrdersService {
   ): Promise<Order> {
     const revisionId = randomUUID();
     const outcome = await this.dataSource.transaction(async (manager) => {
+      await holdInventoryMode(manager);
       const order = await manager.findOne(Order, {
         where: { id: orderId },
         lock: { mode: "pessimistic_write" },
@@ -2287,6 +2292,7 @@ export class OrdersService {
         ? { status, cancellationReasonId: reasonId, cancelledAt: new Date() }
         : { status };
     const changed = await this.dataSource.transaction(async manager => {
+      await holdInventoryMode(manager);
       const current=await manager.findOne(Order,{where:{id},lock:{mode:'pessimistic_write'}});
       if(!current || (shipment && current.warehouseId!==shipment.warehouseId)) throw new NotFoundException();
       if(shipment && await this.inventory.checkShipmentReplay(manager,current,actorId!,shipment)) return false;
